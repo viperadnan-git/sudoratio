@@ -76,6 +76,7 @@ fn api_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
                 .delete(routes::presets::delete),
         )
         .route("/stats", get(routes::stats::stats))
+        .route("/system", get(routes::system::system))
         .route(
             "/diagnostics/connectivity",
             post(routes::diagnostics::check_connectivity),

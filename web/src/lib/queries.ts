@@ -18,6 +18,7 @@ import type {
   PresetCreateBody,
   PresetUpdateBody,
   SeedingStatus,
+  SystemUsage,
   Torrent,
   TorrentsPage,
 } from "@/lib/types";
@@ -28,6 +29,7 @@ export const qk = {
   configDefaults: ["config", "defaults"] as const,
   profiles: ["profiles"] as const,
   stats: ["stats"] as const,
+  system: ["system"] as const,
   torrents: (presetId?: string | null, offset = 0, limit = 50) =>
     ["torrents", { presetId: presetId ?? null, offset, limit }] as const,
   torrent: (infoHash: string) => ["torrents", infoHash] as const,
@@ -109,6 +111,14 @@ export function useStats(presetId?: string | null) {
     },
     refetchInterval: 2_000,
     placeholderData: (prev) => prev,
+  });
+}
+
+export function useSystemUsage() {
+  return useQuery({
+    queryKey: qk.system,
+    queryFn: () => api<SystemUsage>("/api/v1/system"),
+    refetchInterval: 5_000,
   });
 }
 

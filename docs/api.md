@@ -50,6 +50,7 @@ A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`)
 | --- | --- | --- |
 | `GET` | `/health` | Status and version, without a token |
 | `GET` | `/stats` | Totals. Query: `preset_id` |
+| `GET` | `/system` | CPU, memory and data-disk usage, against container limits when set |
 | `GET` | `/config` | Current [engine settings](configuration.md#engine) |
 | `PATCH` | `/config` | Change them |
 | `GET` | `/config/defaults` | Default engine settings |

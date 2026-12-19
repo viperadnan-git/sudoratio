@@ -7,7 +7,7 @@
 **A self-hosted BitTorrent tracker-protocol simulator and research toolkit, with a modern web UI.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.93+-orange.svg?style=flat-square)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.95+-orange.svg?style=flat-square)](https://www.rust-lang.org)
 [![Build](https://img.shields.io/github/actions/workflow/status/viperadnan-git/sudoratio/ci.yml?branch=main&style=flat-square&label=build)](https://github.com/viperadnan-git/sudoratio/actions/workflows/ci.yml)
 [![Docker Image Size](https://img.shields.io/docker/image-size/viperadnan/sudoratio/latest?style=flat-square&logo=docker&label=image%20size)](https://hub.docker.com/r/viperadnan/sudoratio)
 

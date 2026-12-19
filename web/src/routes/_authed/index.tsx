@@ -4,8 +4,10 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Cpu,
   HardDrive,
   Inbox,
+  MemoryStick,
   Scale,
   Timer,
   TrendingDown,
@@ -35,7 +37,12 @@ import {
   shortHash,
 } from "@/lib/format";
 import { usePresetSelection } from "@/lib/preset-context";
-import { usePresets, useStats, useTorrents } from "@/lib/queries";
+import {
+  usePresets,
+  useStats,
+  useSystemUsage,
+  useTorrents,
+} from "@/lib/queries";
 import type { Preset, Torrent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -224,7 +231,7 @@ function TorrentsPage() {
       </div>
 
       {/* ── Hero summary ── */}
-      <section className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-md border bg-border md:grid-cols-4">
+      <section className="mb-3 grid grid-cols-2 gap-px overflow-hidden rounded-md border bg-border md:grid-cols-4">
         <HeroStat
           icon={<Activity className="size-3" strokeWidth={1.75} />}
           label="Active"
@@ -261,6 +268,8 @@ function TorrentsPage() {
           sub={downloadSub ?? undefined}
         />
       </section>
+
+      <SystemStats />
 
       {/* ── List ── */}
       <section>
@@ -437,6 +446,53 @@ function HeroStat({
         </div>
       )}
     </div>
+  );
+}
+
+/* ───────────────────────── SYSTEM STATS ───────────────────────── */
+
+function usedPercent(usage?: { used: number; total: number } | null): string {
+  return usage?.total
+    ? `${Math.round((usage.used / usage.total) * 100)}%`
+    : "—";
+}
+
+function SystemStats() {
+  const { data } = useSystemUsage();
+  const scope = (limited: boolean) => (limited ? "limit" : "host");
+  return (
+    <section className="mb-6 grid grid-cols-3 gap-px overflow-hidden rounded-md border bg-border">
+      <HeroStat
+        icon={<Cpu className="size-3" strokeWidth={1.75} />}
+        label="CPU"
+        value={data ? `${Math.round(data.cpu.percent)}%` : "—"}
+        sub={
+          data
+            ? `${Number(data.cpu.cores.toFixed(2))} cores · ${scope(data.cpu.limited)}`
+            : undefined
+        }
+      />
+      <HeroStat
+        icon={<MemoryStick className="size-3" strokeWidth={1.75} />}
+        label="Memory"
+        value={usedPercent(data?.memory)}
+        sub={
+          data
+            ? `${fmtBytes(data.memory.used)} / ${fmtBytes(data.memory.total)} · ${scope(data.memory.limited)}`
+            : undefined
+        }
+      />
+      <HeroStat
+        icon={<HardDrive className="size-3" strokeWidth={1.75} />}
+        label="Disk"
+        value={usedPercent(data?.disk)}
+        sub={
+          data?.disk
+            ? `${fmtBytes(data.disk.used)} / ${fmtBytes(data.disk.total)}`
+            : undefined
+        }
+      />
+    </section>
   );
 }
 
