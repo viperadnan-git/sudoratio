@@ -1,0 +1,60 @@
+# AGENTS.md
+
+Guidance for coding agents working in this repository.
+
+## Commands
+
+```bash
+# Backend (API on :8787; a password is required)
+cargo run -p sudoratio-server -- --config-dir .sudoratio --password dev
+
+# Frontend (:3000, proxies /api to SUDORATIO_BACKEND, default http://127.0.0.1:8787)
+cd web && bun install && bun run dev
+
+# Checks run by CI
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cd web && bun run check && bun run tsc --noEmit && bun run build
+
+# One test, by name substring
+cargo test -p sudoratio-core random_pool_with_checksum_known_vectors
+```
+
+- Use `bun` for everything in `web/`. `bun run check --write` fixes formatting and import order. There are no frontend tests.
+- Debug builds don't build the UI: the server embeds whatever is in `web/dist`, or a placeholder page. Release builds, or `SUDORATIO_BUILD_WEB=1`, run the frontend build.
+
+## Read first
+
+| Topic | Where |
+| --- | --- |
+| What the project does, and releasing | [README.md](README.md) |
+| Structure, announce flow, presets, client profiles, storage | [docs/architecture.md](docs/architecture.md) |
+| Announce and handshake rules | [docs/protocol.md](docs/protocol.md) |
+| Flags, environment variables and preset settings | [docs/configuration.md](docs/configuration.md) |
+| HTTP API | [docs/api.md](docs/api.md) |
+
+Put reference material in those files and link to it. Keep only commands and rules here.
+
+## Rules
+
+- Keep `sudoratio-core` usable without the server.
+- Persist every new engine mutation; nothing does it for you.
+- Change torrent state only through `scheduler/slots.rs`.
+- Read preset profile pins through `Engine::usable_pin`.
+- A SQLite schema change needs its own upgrade step. New `PresetPolicy` fields need `#[serde(default)]`.
+- To support a new client version, append a variant and keep the existing ones.
+- Never remove a base field from a bundled client. Users' own variants inherit it.
+
+## Keep in sync
+
+- API field: the server route, `web/src/lib/types.ts` or `schemas.ts`, and `docs/api.md`.
+- Flag or environment variable: `cli.rs`, `.env.sample`, `docker-compose.yml` if relevant, and `docs/configuration.md`.
+- Announce or handshake behaviour: `docs/protocol.md`.
+
+## Commits
+
+- Use Conventional Commits, in the imperative mood, with no trailing period.
+- Aim for a subject of 50 characters. Never exceed 72, including the `type(scope):` prefix; GitHub truncates longer ones.
+- Add a body only when needed: after a blank line, wrapped at 72 characters, saying what changed and why.
+- Subjects become the release notes, so write them for users. See `.github/workflows/release.yml` for the types left out.
