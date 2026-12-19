@@ -32,5 +32,5 @@ tmp/
 # Config files
 .sudoratio
 
-# Scratchpad
-.scratchpad
+# Local files
+.local
