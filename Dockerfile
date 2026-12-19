@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1
 #
 # Multi-stage build: cargo-chef caches dep compilation, bun builds the SPA via build.rs,
 # distroless cc runs the stripped binary as nonroot. All base images are upstream-official:
