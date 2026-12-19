@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Tag must match the Cargo version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "sudoratio-server").version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: version
+    permissions:
+      contents: read
+      # ci.yml's docker job declares these, though tags skip that job.
+      id-token: write
+      packages: write
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Image
+    needs: ci
+    permissions:
+      contents: read
+      id-token: write # signs provenance and cache entries
+      packages: write
+    uses: docker/github-builder/.github/workflows/build.yml@v1
+    with:
+      output: image
+      push: true
+      platforms: linux/amd64,linux/arm64
+      cache: true
+      cache-mode: max
+      meta-images: |
+        ghcr.io/${{ github.repository }}
+        docker.io/viperadnan/sudoratio
+      # `latest` is added automatically, except for prereleases.
+      meta-tags: |
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+        type=semver,pattern={{major}}
+    secrets:
+      registry-auths: |
+        - registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        - registry: docker.io
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+  release:
+    name: GitHub release
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists"
+            exit 0
+          fi
+
+          args=(--verify-tag --title "$tag" --generate-notes)
+          describe=(--tags --abbrev=0 --match 'v*')
+          if [[ $tag == *-* ]]; then
+            args+=(--prerelease)
+          else
+            describe+=(--exclude '*-*') # compare stable releases with the last stable one
+          fi
+          range=$tag
+          if previous=$(git describe "${describe[@]}" "$tag^" 2>/dev/null); then
+            args+=(--notes-start-tag "$previous")
+            range=$previous..$tag
+          fi
+
+          # Leave out housekeeping commits; breaking ones (`refactor!:`) don't match and stay in.
+          changes=$(git log --no-merges --format='- %s (%h)' "$range" |
+            grep -vE '^- (build|chore|ci|docs|refactor|style|test)(\([^)]*\))?: ' || true)
+          echo "${changes:+## Changes
+          $changes}" > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" "${args[@]}" --notes-file "$RUNNER_TEMP/notes.md"
+
+  dockerhub-readme:
+    name: Docker Hub README
+    needs: image
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+          repository: viperadnan/sudoratio
+          short-description: "Self-hosted BitTorrent tracker-protocol simulator and research toolkit with a modern web UI."
+          enable-url-completion: true

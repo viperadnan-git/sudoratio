@@ -1,0 +1,26 @@
+version: 2
+updates:
+  # Minor and patch updates share one PR per ecosystem; each major gets its own.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: quarterly
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: bun
+    directory: /web
+    schedule:
+      interval: quarterly
+    groups:
+      web:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: quarterly
+    groups:
+      actions:
+        patterns: ["*"]

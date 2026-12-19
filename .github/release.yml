@@ -1,0 +1,4 @@
+# Keeps Dependabot PRs out of generated release notes.
+changelog:
+  exclude:
+    labels: [dependencies]
