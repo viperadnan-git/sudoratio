@@ -109,7 +109,7 @@ export const PresetPolicyFields = withFieldGroup({
         </button>
 
         {advanced && (
-          <Section title="Anti-detection" hint="zero-leecher pause + jitter">
+          <Section title="Announce behavior" hint="zero-leecher pause + jitter">
             <group.AppField name="pause_torrent_with_zero_leechers">
               {(field) => (
                 <field.CheckboxRow

@@ -102,7 +102,7 @@ impl Engine {
         client: &ClientProfileSpec,
         info_hash: &[u8; 20],
         event: AnnounceEvent,
-    ) -> Result<String, SudoratioError> {
+    ) -> Result<crate::profile::PeerId, SudoratioError> {
         let pool = &self.identities.peer_random_pool;
         let alg = &client.peer_id_generator.algorithm;
         resolve_with_policy(

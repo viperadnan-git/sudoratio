@@ -41,3 +41,12 @@ headers_patch = [
 
 [variant.peer_id_generator.algorithm]
 pattern = "-lt100B-[\u0001-\u00ff]{12}"
+
+[[variant]]
+version = "0.16.30"
+headers_patch = [
+    { name = "User-Agent", value = "rtorrent/0.16.30" },
+]
+
+[variant.peer_id_generator.algorithm]
+pattern = "-lt101E-[\u0001-\u00ff]{12}"

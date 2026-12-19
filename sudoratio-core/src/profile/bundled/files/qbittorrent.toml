@@ -104,3 +104,12 @@ headers_patch = [
 
 [variant.peer_id_generator.algorithm]
 pattern = "-qB5200-[A-Za-z0-9_~\\(\\)\\!\\.\\*-]{12}"
+
+[[variant]]
+version = "5.3.1"
+headers_patch = [
+    { name = "User-Agent", value = "qBittorrent/5.3.1" },
+]
+
+[variant.peer_id_generator.algorithm]
+pattern = "-qB5310-[A-Za-z0-9_~\\(\\)\\!\\.\\*-]{12}"

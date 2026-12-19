@@ -64,7 +64,7 @@ fn tracker_reschedule_delay_secs(
         return base;
     }
     let mut rng = rand::rng();
-    let extra = rand::Rng::random_range(&mut rng, 0..=jitter_max_secs);
+    let extra = rand::RngExt::random_range(&mut rng, 0..=jitter_max_secs);
     base.saturating_add(extra)
 }
 

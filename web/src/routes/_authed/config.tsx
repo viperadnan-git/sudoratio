@@ -187,8 +187,7 @@ function ConfigPage() {
 /* ───────────────────────── PRESET EDITOR (edit + draft) ───────────────────────── */
 
 type EditorMode =
-  | { kind: "edit"; id: string }
-  | { kind: "draft"; cloneFrom?: string };
+  { kind: "edit"; id: string } | { kind: "draft"; cloneFrom?: string };
 
 function defaultsForMode(
   preset: Preset | null,

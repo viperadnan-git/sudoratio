@@ -3,6 +3,14 @@
 
 use crate::profile::ClientProfileSpec;
 
+/// POSIX locale (`en_US.UTF-8`) to language tag (`en-US`).
+fn language_tag(lang: &str) -> String {
+    match lang.split(['.', '@']).next().unwrap_or_default() {
+        "" | "C" | "POSIX" => "en-US".into(),
+        l => l.replace('_', "-"),
+    }
+}
+
 pub fn resolve_header_value(value: &str) -> String {
     let mut v = value.to_string();
     if let Ok(java) = std::env::var("JAVA_VERSION") {
@@ -20,7 +28,7 @@ pub fn resolve_header_value(value: &str) -> String {
     } else {
         v = v.replace(
             "{locale}",
-            &std::env::var("LANG").unwrap_or_else(|_| "en-US".into()),
+            &language_tag(&std::env::var("LANG").unwrap_or_default()),
         );
     }
     let re = regex::Regex::new(r"\{[^}]+\}").unwrap();
@@ -36,4 +44,23 @@ pub fn build_request_headers(client: &ClientProfileSpec) -> Vec<(String, String)
         .iter()
         .map(|h| (h.name.clone(), resolve_header_value(&h.value)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::language_tag;
+
+    #[test]
+    fn posix_locales_become_language_tags() {
+        for (lang, want) in [
+            ("en_US.UTF-8", "en-US"),
+            ("de_DE@euro", "de-DE"),
+            ("fr", "fr"),
+            ("C.UTF-8", "en-US"),
+            ("POSIX", "en-US"),
+            ("", "en-US"),
+        ] {
+            assert_eq!(language_tag(lang), want, "{lang}");
+        }
+    }
 }

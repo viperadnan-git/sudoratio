@@ -1,6 +1,6 @@
 //! SQLite session persistence for presets, torrents, and announce traces.
 //!
-//! Owned by the engine: [`Engine::new`] opens the DB, runs the schema, restores presets and
+//! Owned by the engine: [`crate::Engine::new`] opens the DB, runs the schema, restores presets and
 //! torrents, and routes write-throughs from every state-changing engine method.
 
 use std::path::Path;

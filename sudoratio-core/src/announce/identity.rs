@@ -9,12 +9,12 @@ use parking_lot::Mutex;
 pub(crate) use crate::profile::refresh::{
     resolve_with_policy, IdCache, Policy, PERSISTENT_KEY_IDLE_TTL,
 };
-use crate::profile::RandomPoolChecksumState;
+use crate::profile::{PeerId, RandomPoolChecksumState};
 
 #[derive(Default)]
 pub(crate) struct AnnounceIdentities {
-    pub(crate) peer_id: IdCache,
-    pub(crate) key: IdCache,
+    pub(crate) peer_id: IdCache<PeerId>,
+    pub(crate) key: IdCache<String>,
     /// Shared state for the `RANDOM_POOL_WITH_CHECKSUM` peer-id algorithm.
     pub(crate) peer_random_pool: Mutex<Option<RandomPoolChecksumState>>,
 }

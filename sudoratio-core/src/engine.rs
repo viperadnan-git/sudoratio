@@ -18,7 +18,7 @@ use crate::persistence::Persistence;
 use crate::preset::{
     Preset, PresetError, PresetPolicy, PresetPolicyUpdate, PresetRegistry, PresetRollup,
 };
-use crate::profile;
+use crate::profile::{self, ClientDoc, ClientProfileSpec, PeerId, Variant};
 use crate::scheduler;
 use crate::state::{ClientProfileRecord, Engine, SeedingState};
 use crate::torrent::{
@@ -97,13 +97,17 @@ impl Engine {
             match crate::profile_store::read_all(dir).await {
                 Ok(items) => {
                     for (path, toml) in items {
-                        if let Err(e) = self.register_client(&toml).await {
+                        if let Err(e) = self.insert_client_doc(&toml, false, true) {
                             tracing::warn!(path = %path.display(), error = %e, "skipping invalid user client doc");
                         }
                     }
                 }
                 Err(e) => tracing::warn!(error = %e, "failed to scan user client profiles"),
             }
+        }
+        for preset in self.presets_with_missing_profile() {
+            let profile = preset.policy.load().client_profile_id.clone();
+            tracing::warn!(preset = %preset.id, ?profile, "preset client profile unavailable; using default");
         }
         if let Err(e) = self.activate_default_profile_or_first().await {
             tracing::warn!(error = %e, "no client profile activated");
@@ -120,6 +124,25 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// A preset's pinned profile, if registered. Otherwise the engine default applies; the pin
+    /// is kept so it works again once its client doc is repaired.
+    pub(crate) fn usable_pin(&self, policy: &PresetPolicy) -> Option<String> {
+        policy.client_profile_id.clone().filter(|id| {
+            self.profiles
+                .contains_key(&ClientProfileId::from(id.as_str()))
+        })
+    }
+
+    /// Presets whose pinned profile is not registered.
+    fn presets_with_missing_profile(&self) -> Vec<Arc<Preset>> {
+        let mut presets = self.presets.list();
+        presets.retain(|p| {
+            let policy = p.policy.load();
+            policy.client_profile_id.is_some() && self.usable_pin(&policy).is_none()
+        });
+        presets
     }
 
     /// Try `deluge@2.2.0` first, then any registered profile.
@@ -307,17 +330,14 @@ impl Engine {
                 .await
                 .as_ref()
                 .map(|p| p.0.clone());
-            let target_profile = target_preset
-                .policy
-                .load()
-                .client_profile_id
-                .clone()
+            let target_profile = self
+                .usable_pin(&target_preset.policy.load())
                 .or_else(|| active_default.clone());
             for tid in &affected {
                 let src_profile = self
                     .torrents
                     .get(tid)
-                    .and_then(|e| e.policy_snapshot().client_profile_id.clone())
+                    .and_then(|e| self.usable_pin(&e.policy_snapshot()))
                     .or_else(|| active_default.clone());
                 if src_profile != target_profile {
                     return Err(PresetError::ReassignClientMismatch);
@@ -356,7 +376,7 @@ impl Engine {
         &self,
         toml_str: &str,
     ) -> Result<Vec<ClientProfileId>, SudoratioError> {
-        self.insert_client_doc(toml_str, false)
+        self.insert_client_doc(toml_str, false, false)
     }
 
     /// Register a user client doc AND persist it to `<data_dir>/clients/<client>.toml`.
@@ -367,9 +387,16 @@ impl Engine {
         let doc = profile::parse_client_doc(toml_str)
             .map_err(|e| anyhow::anyhow!("parse client doc: {e}"))?;
         let client = doc.client.clone();
+        let missing_before = self.presets_with_missing_profile();
         let ids = self
-            .insert_client_doc(toml_str, false)
+            .insert_client_doc(toml_str, false, false)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Their pin just became usable, so peer ids from the fallback client must go.
+        for preset in missing_before {
+            if self.usable_pin(&preset.policy.load()).is_some() {
+                self.forget_preset_identities(&preset.id);
+            }
+        }
         if let Some(dir) = self.data_dir.clone() {
             crate::profile_store::save(&dir, &client, toml_str).await?;
         }
@@ -389,15 +416,21 @@ impl Engine {
             .map(|r| r.key().0.clone())
             .collect();
 
-        let removed = self
-            .remove_client(client)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        if let Some(dir) = self.data_dir.clone() {
-            if let Err(e) = crate::profile_store::delete(&dir, client).await {
-                tracing::warn!(error = %e, "client file delete failed");
-            }
-        }
+        let removed = self.remove_client(client).await;
+        let file_deleted = match self.data_dir.clone() {
+            Some(dir) => crate::profile_store::delete(&dir, client)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "client file delete failed");
+                    false
+                }),
+            None => false,
+        };
+        let removed = match removed {
+            // The file exists but none of it could be loaded.
+            Err(_) if file_deleted => 0,
+            r => r.map_err(|e| anyhow::anyhow!("{e}"))?,
+        };
 
         if !removed_variant_ids.is_empty() {
             self.cascade_reset_preset_profiles(&removed_variant_ids)
@@ -454,15 +487,18 @@ impl Engine {
         &self,
         toml_str: &str,
     ) -> Result<Vec<ClientProfileId>, SudoratioError> {
-        self.insert_client_doc(toml_str, true)
+        self.insert_client_doc(toml_str, true, false)
     }
 
+    /// With `skip_invalid`, variants that are already bundled or do not resolve are skipped
+    /// with a warning instead of rejecting the whole doc.
     fn insert_client_doc(
         &self,
         toml_str: &str,
         bundled: bool,
+        skip_invalid: bool,
     ) -> Result<Vec<ClientProfileId>, SudoratioError> {
-        let doc = profile::parse_client_doc(toml_str)?;
+        let mut doc = profile::parse_client_doc(toml_str)?;
         let client_name: Arc<str> = Arc::from(doc.client.as_str());
         let source: Arc<str> = Arc::from(toml_str);
 
@@ -478,29 +514,54 @@ impl Engine {
             None
         };
 
-        let specs = if let Some(bundled_src) = bundled_overlap.as_ref() {
-            if !doc.is_extension() {
+        let bundled_doc = match bundled_overlap.as_ref() {
+            Some(src) if doc.is_extension() => Some(profile::parse_client_doc(src)?),
+            Some(_) => {
                 return Err(SudoratioError::ProfileImmutable(ClientProfileId(
                     doc.client.clone(),
+                )))
+            }
+            None => None,
+        };
+        let check = |doc: &ClientDoc| -> Result<Vec<ClientProfileSpec>, SudoratioError> {
+            let specs = match bundled_doc.as_ref() {
+                Some(b) => {
+                    let taken = |v: &&Variant| b.variants.iter().any(|bv| bv.version == v.version);
+                    if let Some(v) = doc.variants.iter().find(taken) {
+                        return Err(SudoratioError::ClientProfileParse(format!(
+                            "client {}: version {} already exists in bundled — use a different version",
+                            doc.client, v.version
+                        )));
+                    }
+                    doc.resolve_with_base(&b.base, b.display_name.as_deref())?
+                }
+                None => doc.resolve()?,
+            };
+            for spec in &specs {
+                profile::generate_peer_id_once(
+                    &spec.peer_id_generator.algorithm,
+                    &PlMutex::new(None),
+                )
+                .map_err(|e| SudoratioError::ClientProfileParse(format!("{}: {e}", spec.id)))?;
+            }
+            Ok(specs)
+        };
+        if skip_invalid {
+            let mut one = doc.clone();
+            doc.variants.retain(|v| {
+                one.variants = vec![v.clone()];
+                check(&one)
+                    .inspect_err(|e| tracing::warn!(error = %e, "skipping client variant"))
+                    .is_ok()
+            });
+            if doc.variants.is_empty() {
+                return Err(SudoratioError::ClientProfileParse(format!(
+                    "client {}: no usable variants",
+                    doc.client
                 )));
             }
-            let bundled_doc = profile::parse_client_doc(bundled_src)?;
-            for v in &doc.variants {
-                if bundled_doc
-                    .variants
-                    .iter()
-                    .any(|bv| bv.version == v.version)
-                {
-                    return Err(SudoratioError::ClientProfileParse(format!(
-                        "client {}: version {} already exists in bundled — use a different version",
-                        doc.client, v.version
-                    )));
-                }
-            }
-            doc.resolve_with_base(&bundled_doc.base, bundled_doc.display_name.as_deref())?
-        } else {
-            doc.resolve()?
-        };
+        }
+        let specs = check(&doc)?;
 
         // Drop prior variants for this client at the same mutability layer (bundled→bundled,
         // user→user). Bundled and user variants of the same client coexist (extension model).
@@ -636,7 +697,7 @@ impl Engine {
         let preset_pid = self
             .torrents
             .get(&tid)
-            .and_then(|e| e.policy_snapshot().client_profile_id.clone())
+            .and_then(|e| self.usable_pin(&e.policy_snapshot()))
             .map(ClientProfileId);
         if preset_pid.is_some() {
             return preset_pid;
@@ -831,7 +892,7 @@ impl Engine {
 
     /// peer_id for an inbound BT handshake — same per-info-hash slot as outbound announces.
     /// Resolves via the preset of the matching torrent if any, falling back to engine default.
-    pub(crate) async fn resolve_inbound_peer_id(&self, info_hash: &[u8; 20]) -> Option<String> {
+    pub(crate) async fn resolve_inbound_peer_id(&self, info_hash: &[u8; 20]) -> Option<PeerId> {
         let tid = TorrentId(*info_hash);
         let pid = self.resolve_profile_for_torrent(tid).await?;
         let record = self.profiles.get(&pid)?;
@@ -1267,4 +1328,140 @@ fn build_engine(
         peer_listener_task: Mutex::new(None),
         dial_global_sem: Arc::new(tokio::sync::Semaphore::new(dial_cap)),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXT: &str = "client = \"qbittorrent\"\n[[variant]]\nversion = \"5.3.1\"\n\
+                       [variant.peer_id_generator.algorithm]\npattern = \"-qBmine-[a-z]{12}\"\n\
+                       [[variant]]\nversion = \"5.9.9\"\n\
+                       [variant.peer_id_generator.algorithm]\npattern = \"-qB5990-[a-z]{12}\"\n";
+
+    fn pin(engine: &Engine, id: &str) {
+        let update = PresetPolicyUpdate {
+            client_profile_id: Some(Some(id.into())),
+            ..Default::default()
+        };
+        engine
+            .presets
+            .apply_policy(crate::preset::DEFAULT_PRESET_ID, update)
+            .unwrap();
+    }
+
+    fn data_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sudoratio-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("clients")).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn missing_pin_falls_back_but_is_kept() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let usable = || {
+            let preset = engine.get_preset(crate::preset::DEFAULT_PRESET_ID).unwrap();
+            let policy = preset.policy.load_full();
+            engine.usable_pin(&policy)
+        };
+        pin(&engine, "deluge@2.2.0");
+        assert_eq!(usable().as_deref(), Some("deluge@2.2.0"));
+
+        pin(&engine, "qbittorrent@5.9.9");
+        assert_eq!(usable(), None);
+        let renamed = engine
+            .rename_preset(crate::preset::DEFAULT_PRESET_ID, Some("x".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            renamed.snapshot().policy.client_profile_id.as_deref(),
+            Some("qbittorrent@5.9.9")
+        );
+
+        let doc = EXT.replace("5.3.1", "5.9.8");
+        engine.register_user_client_doc(&doc).await.unwrap();
+        assert_eq!(usable().as_deref(), Some("qbittorrent@5.9.9"));
+    }
+
+    #[tokio::test]
+    async fn newly_bundled_version_skips_only_that_variant() {
+        let dir = data_dir("skip");
+        std::fs::write(dir.join("clients/qbittorrent.toml"), EXT).unwrap();
+        let engine = Engine::new(EngineConfig::default(), Some(dir.clone()))
+            .await
+            .unwrap();
+        let bundled = |id: &str| engine.profiles.get(&id.into()).map(|r| r.bundled);
+        assert_eq!(bundled("qbittorrent@5.3.1"), Some(true));
+        assert_eq!(bundled("qbittorrent@5.9.9"), Some(false));
+        assert!(engine.register_user_client_doc(EXT).await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unloadable_client_file_can_be_deleted() {
+        let dir = data_dir("delete");
+        let file = dir.join("clients/qbittorrent.toml");
+        std::fs::write(&file, "not toml").unwrap();
+        let engine = Engine::new(EngineConfig::default(), Some(dir.clone()))
+            .await
+            .unwrap();
+        engine.remove_user_client_doc("qbittorrent").await.unwrap();
+        assert!(!file.exists());
+        assert!(engine.remove_user_client_doc("qbittorrent").await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn biglybt_extension_inherits_peer_id_pattern() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let doc = "client = \"biglybt\"\n[[variant]]\nversion = \"3.9.0.0\"\n";
+        engine.register_client(doc).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bundled_profiles_generate_valid_identities() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        for r in engine.profiles.iter() {
+            engine
+                .resolve_announce_key(&r.spec, &[0; 20], AnnounceEvent::Started)
+                .unwrap();
+            for i in 0..50 {
+                let id = engine
+                    .resolve_announce_peer_id(&r.spec, &[i; 20], AnnounceEvent::None)
+                    .unwrap();
+                let mut client = (*r.spec).clone();
+                client.query = "{peerid}".into();
+                let q = crate::announce::query::build_announce_query(
+                    &crate::announce::query::AnnounceQueryInput {
+                        client: &client,
+                        info_hash: &[0; 20],
+                        peer_id: &id,
+                        tracker_key: None,
+                        params: crate::torrent::AnnounceRequestParams {
+                            port: 1,
+                            uploaded: 0,
+                            downloaded: 0,
+                            left: 0,
+                            event: AnnounceEvent::None,
+                        },
+                        public_ip: None,
+                    },
+                )
+                .unwrap();
+                let mut sent = Vec::new();
+                let mut it = q.bytes();
+                while let Some(b) = it.next() {
+                    sent.push(if b == b'%' {
+                        let hex = [it.next().unwrap(), it.next().unwrap()];
+                        u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap()
+                    } else {
+                        b
+                    });
+                }
+                assert_eq!(sent, id, "{}: {q}", r.key().0);
+                engine.identities.clear();
+            }
+        }
+    }
 }

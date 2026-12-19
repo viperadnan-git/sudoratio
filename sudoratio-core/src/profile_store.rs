@@ -40,12 +40,13 @@ pub(crate) async fn save(data_dir: &Path, client: &str, toml_str: &str) -> Resul
     Ok(())
 }
 
-pub(crate) async fn delete(data_dir: &Path, client: &str) -> Result<()> {
+/// Returns whether the file existed.
+pub(crate) async fn delete(data_dir: &Path, client: &str) -> Result<bool> {
     validate_client(client)?;
     let path = dir_for(data_dir).join(format!("{client}.toml"));
     match tokio::fs::remove_file(&path).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e).with_context(|| format!("remove {}", path.display())),
     }
 }

@@ -64,11 +64,7 @@ async fn dial_one(engine: &Arc<Engine>, addr: SocketAddr, info_hash: [u8; 20]) -
         .resolve_inbound_peer_id(&info_hash)
         .await
         .ok_or_else(|| io::Error::other("no active profile"))?;
-    let our_peer_id_bytes: [u8; 20] = our_peer_id
-        .as_bytes()
-        .try_into()
-        .map_err(|_| io::Error::other("peer_id not 20 bytes"))?;
-    let our_hs = Handshake::new(info_hash, our_peer_id_bytes);
+    let our_hs = Handshake::new(info_hash, our_peer_id);
     stream.write_all(&our_hs.encode()).await?;
 
     let mut hs_buf = [0u8; HANDSHAKE_LEN];

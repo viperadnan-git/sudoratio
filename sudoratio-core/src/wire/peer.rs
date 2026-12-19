@@ -37,12 +37,7 @@ pub async fn handle_connection(mut stream: TcpStream, engine: Arc<Engine>) -> io
     let Some(our_peer_id) = engine.resolve_inbound_peer_id(&peer_hs.info_hash).await else {
         return Ok(());
     };
-    let our_peer_id_bytes: [u8; 20] = our_peer_id
-        .as_bytes()
-        .try_into()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "peer_id not 20 bytes"))?;
-
-    let our_hs = Handshake::new(peer_hs.info_hash, our_peer_id_bytes);
+    let our_hs = Handshake::new(peer_hs.info_hash, our_peer_id);
     stream.write_all(&our_hs.encode()).await?;
 
     // Drain reads (avoid TCP backpressure) but never write again.

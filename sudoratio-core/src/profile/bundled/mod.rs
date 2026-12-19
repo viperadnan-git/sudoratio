@@ -3,7 +3,7 @@
 //! Each entry is `(client, toml)`: the client family name (e.g. `qbittorrent`) and the raw
 //! TOML doc source. One doc per client, declaring base config plus N `[[variant]]` blocks (one
 //! per known version). Servers iterate this and call
-//! [`crate::Engine::register_builtin_profile`] for each entry to register every variant
+//! [`crate::Engine::register_builtin_client`] for each entry to register every variant
 //! (`client@version`) on startup.
 
 #[rustfmt::skip]
@@ -11,12 +11,10 @@ pub const BUNDLED_CLIENTS: &[(&str, &str)] = &[
     ("biglybt",      include_str!("files/biglybt.toml")),
     ("bittorrent",   include_str!("files/bittorrent.toml")),
     ("deluge",       include_str!("files/deluge.toml")),
-    ("leap",         include_str!("files/leap.toml")),
     ("qbittorrent",  include_str!("files/qbittorrent.toml")),
     ("rtorrent",     include_str!("files/rtorrent.toml")),
     ("transmission", include_str!("files/transmission.toml")),
     ("utorrent",     include_str!("files/utorrent.toml")),
-    ("vuze",         include_str!("files/vuze.toml")),
 ];
 
 #[cfg(test)]

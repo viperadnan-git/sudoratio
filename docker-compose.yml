@@ -15,7 +15,11 @@ services:
       # BT peer listener — must be a fixed TCP port and reachable from the internet for
       # the tracker to mark you "connectable". Forward this on your router / open it in
       # your cloud security list (Oracle VCN, AWS SG, etc.).
-      - "${SUDORATIO_PEER_PORT:-51413}:51413"
+      - "${SUDORATIO_PEER_PORT:-51413}:${SUDORATIO_PEER_PORT:-51413}"
+    # Passes the optional settings documented in .env.sample to the server.
+    env_file:
+      - path: .env
+        required: false
     environment:
       # The clap arg `--password` reads from this env var by default.
       SUDORATIO_PASSWORD: ${SUDORATIO_PASSWORD:?set SUDORATIO_PASSWORD in .env or environment}

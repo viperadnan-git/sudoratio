@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{builder::NonEmptyStringValueParser, Parser};
 use sudoratio_core::EngineConfig;
 
 #[derive(Parser, Debug)]
@@ -59,7 +59,8 @@ pub struct Args {
     #[arg(long, env = "SUDORATIO_CONFIG_DIR", default_value = ".sudoratio")]
     pub config_dir: PathBuf,
 
-    #[arg(long, env = "SUDORATIO_PASSWORD", default_value = "sudoratio")]
+    /// Password for the web UI and API. Required.
+    #[arg(long, env = "SUDORATIO_PASSWORD", hide_env_values = true, value_parser = NonEmptyStringValueParser::new())]
     pub password: String,
 }
 
@@ -95,5 +96,16 @@ impl Args {
         cfg.http_tracker.pool_idle_timeout_secs = self
             .http_pool_idle_timeout_secs
             .or(cfg.http_tracker.pool_idle_timeout_secs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_must_not_be_empty() {
+        assert!(Args::try_parse_from(["sudoratio-server", "--password", ""]).is_err());
+        assert!(Args::try_parse_from(["sudoratio-server", "--password", "x"]).is_ok());
     }
 }

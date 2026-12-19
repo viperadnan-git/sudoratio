@@ -4,6 +4,7 @@ import { ArrowRight, KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -77,13 +78,7 @@ function LoginPage() {
 
       <div className="relative w-full max-w-[400px]">
         <div className="mb-6 flex items-center gap-2">
-          <img
-            src="/sudoratio.png"
-            alt=""
-            className="size-5 shrink-0"
-            width={20}
-            height={20}
-          />
+          <Logo />
           <span className="brand text-[14px]">sudoratio</span>
         </div>
 

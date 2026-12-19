@@ -2,16 +2,18 @@
 
 use parking_lot::Mutex;
 
-use super::peer_id::{peer_id_from_regex_pattern, RandomPoolChecksumState, PEER_ID_LEN};
+use super::peer_id::{peer_id_bytes, peer_id_from_regex_pattern, PeerId, RandomPoolChecksumState};
 use super::schema::PeerAlgorithmSpec;
 use crate::error::SudoratioError;
 
 pub fn generate_peer_id_once(
     alg: &PeerAlgorithmSpec,
     pool_slot: &Mutex<Option<RandomPoolChecksumState>>,
-) -> Result<String, SudoratioError> {
+) -> Result<PeerId, SudoratioError> {
     match alg {
-        PeerAlgorithmSpec::Regex { pattern } => peer_id_from_regex_pattern(pattern),
+        PeerAlgorithmSpec::Regex { pattern } => {
+            peer_id_bytes(&peer_id_from_regex_pattern(pattern)?)
+        }
         PeerAlgorithmSpec::RandomPoolWithChecksum {
             prefix,
             characters_pool,
@@ -29,14 +31,7 @@ pub fn generate_peer_id_once(
                     *base,
                 )?);
             }
-            let out = guard.as_mut().unwrap().generate()?;
-            if out.len() != PEER_ID_LEN {
-                return Err(SudoratioError::PlaceholderBuild(format!(
-                    "peer id length must be {PEER_ID_LEN}, got {}",
-                    out.len()
-                )));
-            }
-            Ok(out)
+            peer_id_bytes(&guard.as_mut().unwrap().generate()?)
         }
     }
 }

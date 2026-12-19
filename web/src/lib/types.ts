@@ -2,11 +2,7 @@
 
 export type TorrentState = "downloading" | "seeding" | "queued" | "stopped";
 export type StopReason =
-  | "user"
-  | "upload_ratio"
-  | "no_leechers"
-  | "tiny_swarm"
-  | "tracker_failed";
+  "user" | "upload_ratio" | "no_leechers" | "tiny_swarm" | "tracker_failed";
 export type AnnounceEvent = "none" | "started" | "stopped" | "completed";
 
 export interface TrackersHttp {
