@@ -9,6 +9,36 @@ use crate::error::SudoratioError;
 
 pub const PEER_ID_LEN: usize = 20;
 
+/// Peer ids are raw bytes: some clients use values above 0x7F, which would grow as UTF-8.
+pub type PeerId = [u8; PEER_ID_LEN];
+
+/// Map each character (U+0000..=U+00FF) to one byte.
+pub fn peer_id_bytes(s: &str) -> Result<PeerId, SudoratioError> {
+    let bytes: Vec<u8> = s
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)))
+        .collect::<Result<_, _>>()
+        .map_err(|_| SudoratioError::PlaceholderBuild("peer id: character above U+00FF".into()))?;
+    let len = bytes.len();
+    bytes.try_into().map_err(|_| {
+        SudoratioError::PlaceholderBuild(format!("peer id must be {PEER_ID_LEN} bytes, got {len}"))
+    })
+}
+
+/// Resolve `(x)` groups and `\x` escapes in the literal part of a pattern.
+fn unescape_literal(src: &str) -> String {
+    let mut out = String::new();
+    let mut it = src.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => out.extend(it.next()),
+            '(' | ')' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Pattern `prefix[charset]{n}` — fills `n` randomly-chosen characters from the charset.
 pub fn peer_id_from_regex_pattern(pattern: &str) -> Result<String, SudoratioError> {
     let re_brace =
@@ -35,9 +65,9 @@ pub fn peer_id_from_regex_pattern(pattern: &str) -> Result<String, SudoratioErro
     let bracket_pos = head.rfind('[').ok_or_else(|| {
         SudoratioError::PlaceholderBuild("peer id pattern: missing '[' before charset".into())
     })?;
-    let prefix = &head[..bracket_pos];
+    let prefix = unescape_literal(&head[..bracket_pos]);
     let charset_src = &head[bracket_pos + 1..];
-    let chars = expand_charset(charset_src)?;
+    let chars = expand_charset(charset_src);
     if chars.is_empty() || n == 0 {
         return Err(SudoratioError::PlaceholderBuild(
             "empty charset or n=0".into(),

@@ -11,7 +11,7 @@ use crate::error::SudoratioError;
 use crate::profile::codec::{
     compile_url_encoder_exclusion, url_encode_query_bytes, url_encode_query_component,
 };
-use crate::profile::ClientProfileSpec;
+use crate::profile::{ClientProfileSpec, PeerId};
 use crate::torrent::{AnnounceEvent, AnnounceRequestParams};
 
 /// Inputs to [`build_announce_query`]. Grouping these into one struct keeps the function
@@ -19,7 +19,7 @@ use crate::torrent::{AnnounceEvent, AnnounceRequestParams};
 pub struct AnnounceQueryInput<'a> {
     pub client: &'a ClientProfileSpec,
     pub info_hash: &'a [u8; 20],
-    pub peer_id: &'a str,
+    pub peer_id: &'a PeerId,
     pub tracker_key: Option<&'a str>,
     pub params: AnnounceRequestParams,
     pub public_ip: Option<std::net::IpAddr>,
@@ -40,6 +40,12 @@ fn re_ip_q() -> &'static Regex {
 fn re_event_q() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{event\}").expect("EVENT_Q_PTRN"))
+}
+
+/// Bytes that can be sent as they are when a profile does not encode the peer id.
+fn re_ascii() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"[\x21-\x7e]").expect("ASCII"))
 }
 
 /// Match `{...}` placeholders (no nested `}` allowed inside).
@@ -76,9 +82,9 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
         .eq_ignore_ascii_case("upper");
     let ih_enc = url_encode_query_bytes(info_hash, &exclusion, hex_upper);
     let peer_enc = if client.peer_id_generator.should_url_encode {
-        url_encode_query_component(peer_id, &exclusion, hex_upper)
+        url_encode_query_bytes(peer_id, &exclusion, hex_upper)
     } else {
-        peer_id.to_string()
+        url_encode_query_bytes(peer_id, re_ascii(), hex_upper)
     };
     let numwant = match event {
         AnnounceEvent::Stopped => client.numwant_on_stop,
@@ -210,7 +216,7 @@ mod tests {
         build_announce_query(&AnnounceQueryInput {
             client,
             info_hash: &[0u8; 20],
-            peer_id: "-UT1000-abcdefghij",
+            peer_id: b"-UT1000-abcdefghijkl",
             tracker_key: None,
             params: AnnounceRequestParams {
                 port,

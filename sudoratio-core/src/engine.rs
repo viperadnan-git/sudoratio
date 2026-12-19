@@ -18,7 +18,7 @@ use crate::persistence::Persistence;
 use crate::preset::{
     Preset, PresetError, PresetPolicy, PresetPolicyUpdate, PresetRegistry, PresetRollup,
 };
-use crate::profile;
+use crate::profile::{self, PeerId};
 use crate::scheduler;
 use crate::state::{ClientProfileRecord, Engine, SeedingState};
 use crate::torrent::{
@@ -831,7 +831,7 @@ impl Engine {
 
     /// peer_id for an inbound BT handshake — same per-info-hash slot as outbound announces.
     /// Resolves via the preset of the matching torrent if any, falling back to engine default.
-    pub(crate) async fn resolve_inbound_peer_id(&self, info_hash: &[u8; 20]) -> Option<String> {
+    pub(crate) async fn resolve_inbound_peer_id(&self, info_hash: &[u8; 20]) -> Option<PeerId> {
         let tid = TorrentId(*info_hash);
         let pid = self.resolve_profile_for_torrent(tid).await?;
         let record = self.profiles.get(&pid)?;
@@ -1267,4 +1267,55 @@ fn build_engine(
         peer_listener_task: Mutex::new(None),
         dial_global_sem: Arc::new(tokio::sync::Semaphore::new(dial_cap)),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bundled_profiles_generate_valid_identities() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        for r in engine.profiles.iter() {
+            engine
+                .resolve_announce_key(&r.spec, &[0; 20], AnnounceEvent::Started)
+                .unwrap();
+            for i in 0..50 {
+                let id = engine
+                    .resolve_announce_peer_id(&r.spec, &[i; 20], AnnounceEvent::None)
+                    .unwrap();
+                let mut client = (*r.spec).clone();
+                client.query = "{peerid}".into();
+                let q = crate::announce::query::build_announce_query(
+                    &crate::announce::query::AnnounceQueryInput {
+                        client: &client,
+                        info_hash: &[0; 20],
+                        peer_id: &id,
+                        tracker_key: None,
+                        params: crate::torrent::AnnounceRequestParams {
+                            port: 1,
+                            uploaded: 0,
+                            downloaded: 0,
+                            left: 0,
+                            event: AnnounceEvent::None,
+                        },
+                        public_ip: None,
+                    },
+                )
+                .unwrap();
+                let mut sent = Vec::new();
+                let mut it = q.bytes();
+                while let Some(b) = it.next() {
+                    sent.push(if b == b'%' {
+                        let hex = [it.next().unwrap(), it.next().unwrap()];
+                        u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap()
+                    } else {
+                        b
+                    });
+                }
+                assert_eq!(sent, id, "{}: {q}", r.key().0);
+                engine.identities.clear();
+            }
+        }
+    }
 }

@@ -14,7 +14,7 @@ pub enum RefreshOnPolicy {
     Always,
     Never,
     Timed,
-    /// Rotate on a `started` announce or after `refresh_every_secs`. Tracker `key` only.
+    /// Rotate on a `started` announce, and after `refresh_every_secs` if set. Tracker `key` only.
     TimedOrAfterStartedAnnounce,
     /// One value per torrent, kept across announces (with idle eviction for keys).
     TorrentPersistent,

@@ -25,8 +25,8 @@ use crate::torrent::AnnounceEvent;
 /// Default idle TTL for `TorrentPersistent` tracker keys (2h of inactivity → evicted).
 pub(crate) const PERSISTENT_KEY_IDLE_TTL: Duration = Duration::from_secs(120 * 60);
 
-struct Entry {
-    value: String,
+struct Entry<V> {
+    value: V,
     /// Last time the value was (re)generated — used by `Timed` TTL.
     refreshed_at: Instant,
     /// Last time the entry was read — used by `TorrentPersistent` idle eviction.
@@ -34,11 +34,11 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub(crate) struct IdCache {
-    by_info_hash: DashMap<[u8; 20], Entry>,
+pub(crate) struct IdCache<V> {
+    by_info_hash: DashMap<[u8; 20], Entry<V>>,
 }
 
-impl IdCache {
+impl<V> IdCache<V> {
     pub(crate) fn clear(&self) {
         self.by_info_hash.clear();
     }
@@ -54,19 +54,19 @@ pub(crate) struct Policy {
     pub persistent_idle_ttl: Option<Duration>,
 }
 
-pub(crate) fn resolve_with_policy(
-    cache: &IdCache,
+pub(crate) fn resolve_with_policy<V: Clone>(
+    cache: &IdCache<V>,
     spec: &Policy,
     info_hash: &[u8; 20],
     event: AnnounceEvent,
     name: &'static str,
-    mut generate: impl FnMut() -> Result<String, SudoratioError>,
-) -> Result<String, SudoratioError> {
+    mut generate: impl FnMut() -> Result<V, SudoratioError>,
+) -> Result<V, SudoratioError> {
     if matches!(spec.policy, RefreshOnPolicy::Always) {
         return generate();
     }
     let now = Instant::now();
-    let needs_refresh = |e: &Entry| -> bool {
+    let needs_refresh = |e: &Entry<V>| -> bool {
         match spec.policy {
             RefreshOnPolicy::Always => true,
             RefreshOnPolicy::Never => false,
@@ -86,11 +86,7 @@ pub(crate) fn resolve_with_policy(
             RefreshOnPolicy::TorrentPersistent | RefreshOnPolicy::TorrentVolatile => false,
         }
     };
-    if matches!(
-        spec.policy,
-        RefreshOnPolicy::Timed | RefreshOnPolicy::TimedOrAfterStartedAnnounce
-    ) && spec.refresh_every_secs.is_none()
-    {
+    if matches!(spec.policy, RefreshOnPolicy::Timed) && spec.refresh_every_secs.is_none() {
         return Err(SudoratioError::PlaceholderBuild(format!(
             "{name}: TIMED policy requires refreshEvery"
         )));
@@ -131,7 +127,7 @@ pub(crate) fn resolve_with_policy(
     Ok(value)
 }
 
-fn evict_stale_persistent(cache: &IdCache, ttl: Duration) {
+fn evict_stale_persistent<V>(cache: &IdCache<V>, ttl: Duration) {
     let now = Instant::now();
     let stale: Vec<[u8; 20]> = cache
         .by_info_hash
@@ -304,6 +300,22 @@ mod tests {
         )
         .unwrap();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn timed_or_after_started_without_interval_rotates_only_on_started() {
+        let cache = IdCache::default();
+        let mut n = 0;
+        let mut gen = || {
+            n += 1;
+            Ok(n)
+        };
+        let p = pol(RefreshOnPolicy::TimedOrAfterStartedAnnounce);
+        let mut next = |ev| resolve_with_policy(&cache, &p, &[0u8; 20], ev, "t", &mut gen).unwrap();
+        assert_eq!(next(AnnounceEvent::Started), 1);
+        assert_eq!(next(AnnounceEvent::None), 1);
+        assert_eq!(next(AnnounceEvent::Stopped), 1);
+        assert_eq!(next(AnnounceEvent::Started), 2);
     }
 
     #[test]

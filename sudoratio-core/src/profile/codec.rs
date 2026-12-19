@@ -14,30 +14,30 @@ pub fn compile_url_encoder_exclusion(pattern: &str) -> Result<Regex, SudoratioEr
     }
 }
 
-pub fn expand_charset(src: &str) -> Result<Vec<char>, SudoratioError> {
-    let mut out = Vec::new();
-    let bytes = src.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if i + 2 < bytes.len() && bytes[i + 1] == b'-' {
-            let a = bytes[i] as char;
-            let b = bytes[i + 2] as char;
-            if a <= b {
-                for c in a..=b {
-                    out.push(c);
-                }
-            } else {
-                for c in b..=a {
-                    out.push(c);
-                }
-            }
-            i += 3;
-            continue;
+/// Expand a regex character class body: `a-z` is a range and `\x` is a literal `x`.
+pub fn expand_charset(src: &str) -> Vec<char> {
+    let mut tokens = Vec::new();
+    let mut it = src.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => tokens.push((it.next().unwrap_or(c), true)),
+            _ => tokens.push((c, false)),
         }
-        out.push(bytes[i] as char);
-        i += 1;
     }
-    Ok(out)
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let a = tokens[i].0;
+        if i + 2 < tokens.len() && tokens[i + 1] == ('-', false) {
+            let b = tokens[i + 2].0;
+            out.extend(a.min(b)..=a.max(b));
+            i += 3;
+        } else {
+            out.push(a);
+            i += 1;
+        }
+    }
+    out
 }
 
 pub fn url_encode_query_component(s: &str, exclusion: &Regex, hex_upper: bool) -> String {
@@ -76,6 +76,13 @@ pub fn url_encode_query_bytes(bytes: &[u8], exclusion: &Regex, hex_upper: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charset_handles_escapes_and_non_ascii_ranges() {
+        let set = |s| expand_charset(s).into_iter().collect::<String>();
+        assert_eq!(set(r"a-c\(\)\.\*-"), "abc().*-");
+        assert_eq!(expand_charset("\u{1}-\u{ff}").len(), 255);
+    }
 
     #[test]
     fn empty_exclusion_uppercase_encodes_every_byte() {

@@ -17,7 +17,7 @@ pub use client_doc::{parse_client_doc, ClientDoc, HeaderPatch, PartialSpec, Vari
 
 pub use generation::generate_peer_id_once;
 pub use key::{apply_key_case, generate_key_material};
-pub use peer_id::{RandomPoolChecksumState, PEER_ID_LEN};
+pub use peer_id::{PeerId, RandomPoolChecksumState, PEER_ID_LEN};
 pub use schema::{
     ClientProfileSpec, KeyAlgorithmSpec, KeyGenerator, PeerAlgorithmSpec, PeerIdGenerator,
     RefreshOnPolicy, UrlEncoderCfg,
