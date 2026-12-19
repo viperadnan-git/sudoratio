@@ -10,6 +10,7 @@ import {
   UserSquare2,
 } from "lucide-react";
 
+import { Logo } from "@/components/logo";
 import { SessionMenu } from "@/components/session-menu";
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
@@ -62,13 +63,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="flex h-14 items-center gap-2.5 border-b px-4"
           aria-label="sudoratio home"
         >
-          <img
-            src="/sudoratio.png"
-            alt=""
-            className="size-6 shrink-0"
-            width={24}
-            height={24}
-          />
+          <Logo />
           <span className="brand hidden text-sm tracking-tight lg:inline">
             sudoratio
           </span>
@@ -130,13 +125,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               className="flex items-center gap-2 md:hidden"
               aria-label="sudoratio home"
             >
-              <img
-                src="/sudoratio.png"
-                alt=""
-                className="size-5 shrink-0"
-                width={20}
-                height={20}
-              />
+              <Logo />
               <span className="brand text-sm">sudoratio</span>
             </Link>
             {/* breadcrumb / page title (desktop only) */}
