@@ -532,14 +532,14 @@ mod tests {
     fn parses_qbittorrent_doc() {
         let doc = parse_client_doc(QBITTORRENT).unwrap();
         assert_eq!(doc.client, "qbittorrent");
-        assert_eq!(doc.variants.len(), 9);
+        assert_eq!(doc.variants.len(), 10);
     }
 
     #[test]
     fn resolves_variants_to_unique_ids() {
         let doc = parse_client_doc(QBITTORRENT).unwrap();
         let specs = doc.resolve().unwrap();
-        assert_eq!(specs.len(), 9);
+        assert_eq!(specs.len(), 10);
         let mut ids: Vec<_> = specs.iter().map(|s| s.id.clone()).collect();
         ids.sort();
         let len = ids.len();

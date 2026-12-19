@@ -57,7 +57,7 @@ pub fn key_from_charset_regex_pattern(pattern: &str) -> Result<String, Sudoratio
         .map_err(|e| SudoratioError::PlaceholderBuild(e.to_string()))?;
     let cap = re.captures(pattern.trim()).ok_or_else(|| {
         SudoratioError::PlaceholderBuild(format!(
-            "REGEX key: unsupported pattern (need [charset]{{n}} like bundled Vuze): {pattern}"
+            "REGEX key: unsupported pattern (need [charset]{{n}} like bundled BiglyBT): {pattern}"
         ))
     })?;
     let charset_src = cap.get(1).unwrap().as_str();

@@ -8,10 +8,6 @@ request_headers = [
     { name = "Accept-Encoding", value = "gzip" },
     { name = "Accept", value = "text/html, image/gif, image/jpeg, *; q=.2, */*; q=.2" },
 ]
-variant = [
-    { version = "4.0.0.0" },
-]
-
 [key_generator]
 key_case = "none"
 refresh_on = "torrent_volatile"
@@ -31,3 +27,15 @@ type = "regex"
 [url_encoder]
 encoding_exclusion_pattern = "[A-Za-z0-9_~\\(\\)\\!\\.\\*-]"
 encoded_hex_case = "upper"
+
+[[variant]]
+version = "4.0.0.0"
+
+[[variant]]
+version = "4.2.0.0"
+headers_patch = [
+    { name = "User-Agent", value = "BiglyBT 4.2.0.0;{os};Java {java}" },
+]
+
+[variant.peer_id_generator.algorithm]
+pattern = "-BI4200-[a-zA-Z0-9]{12}"
