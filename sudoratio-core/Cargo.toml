@@ -16,7 +16,7 @@ arc-swap = "1.7"
 base64 = "0.23"
 dashmap = "6"
 hex = "0.4"
-parking_lot = "0.12"
+parking_lot = "0.13"
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "native-tls-no-alpn", "system-proxy"] }
