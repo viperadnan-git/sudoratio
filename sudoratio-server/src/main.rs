@@ -10,6 +10,7 @@ use sudoratio_server::auth;
 use sudoratio_server::cli::Args;
 use sudoratio_server::server;
 use sudoratio_server::state::AppState;
+use sudoratio_server::system::SystemMonitor;
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> anyhow::Result<()> {
@@ -62,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(AppState {
         core: core.clone(),
         auth_token,
+        system: Arc::new(SystemMonitor::new(args.config_dir.clone())?),
     });
 
     state

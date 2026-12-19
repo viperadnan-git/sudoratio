@@ -104,6 +104,13 @@ export interface SeedingStatus {
   tracked_metainfo_torrents: number;
 }
 
+export interface SystemUsage {
+  /** `limited`: measured against a container limit instead of the whole host. */
+  cpu: { percent: number; cores: number; limited: boolean };
+  memory: { used: number; total: number; limited: boolean };
+  disk: { used: number; total: number } | null;
+}
+
 // Form-shaped types (PresetPolicy, ConfigBody, etc.) are sourced from schemas.ts.
 export type {
   ConfigBody,
