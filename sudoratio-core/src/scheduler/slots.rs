@@ -238,7 +238,7 @@ pub(crate) async fn move_torrent_to_preset(
     };
 
     // Cross-client moves are rejected: a fresh peer_id mid-session would
-    // announce non-zero counters, producing an anti-cheat fingerprint.
+    // announce non-zero counters, which a real client never does.
     let active_default = inner
         .active_profile
         .read()
@@ -248,13 +248,10 @@ pub(crate) async fn move_torrent_to_preset(
     let old_profile = inner
         .torrents
         .get(&tid)
-        .and_then(|e| e.policy_snapshot().client_profile_id.clone())
+        .and_then(|e| inner.usable_pin(&e.policy_snapshot()))
         .or_else(|| active_default.clone());
-    let new_profile = new_preset
-        .policy
-        .load()
-        .client_profile_id
-        .clone()
+    let new_profile = inner
+        .usable_pin(&new_preset.policy.load())
         .or_else(|| active_default.clone());
     if old_profile != new_profile {
         return Err(SudoratioError::PresetClientMismatch);

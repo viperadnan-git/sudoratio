@@ -41,7 +41,8 @@ export function PresetPickerSheet({
 
   const activeDefaultId = profiles?.find((p) => p.active)?.id ?? null;
   const resolveProfile = (p: Preset): string | null =>
-    p.policy.client_profile_id ?? activeDefaultId;
+    profiles?.find((c) => c.id === p.policy.client_profile_id)?.id ??
+    activeDefaultId;
   const currentPreset = selectedId
     ? ((presets ?? []).find((p) => p.id === selectedId) ?? null)
     : null;
