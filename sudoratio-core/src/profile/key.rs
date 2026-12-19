@@ -1,6 +1,6 @@
 //! Tracker `key` algorithms used by bundled client profiles.
 
-use rand::Rng;
+use rand::RngExt;
 use regex::Regex;
 
 use super::codec::expand_charset;

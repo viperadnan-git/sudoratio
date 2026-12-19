@@ -59,7 +59,9 @@ fn as_int(v: &BValue) -> Option<i64> {
 /// BEP-23 compact `peers`: 6-byte chunks (4 IPv4 + 2 port BE).
 fn decode_compact_v4(bytes: &[u8]) -> Vec<SocketAddr> {
     bytes
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .map(|c| {
             let ip = Ipv4Addr::new(c[0], c[1], c[2], c[3]);
             let port = u16::from_be_bytes([c[4], c[5]]);
@@ -71,7 +73,9 @@ fn decode_compact_v4(bytes: &[u8]) -> Vec<SocketAddr> {
 /// BEP-7 compact `peers6`: 18-byte chunks (16 IPv6 + 2 port BE).
 fn decode_compact_v6(bytes: &[u8]) -> Vec<SocketAddr> {
     bytes
-        .chunks_exact(18)
+        .as_chunks::<18>()
+        .0
+        .iter()
         .map(|c| {
             let mut octets = [0u8; 16];
             octets.copy_from_slice(&c[..16]);

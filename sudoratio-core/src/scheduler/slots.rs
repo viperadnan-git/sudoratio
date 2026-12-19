@@ -97,7 +97,7 @@ fn sample_delay(jitter_max_secs: u64) -> Duration {
     if jitter_max_secs == 0 {
         return Duration::ZERO;
     }
-    use rand::Rng;
+    use rand::RngExt;
     let mut rng = rand::rng();
     Duration::from_secs(rng.random_range(0..jitter_max_secs))
 }

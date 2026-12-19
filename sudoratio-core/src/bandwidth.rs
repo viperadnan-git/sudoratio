@@ -8,7 +8,7 @@
 use crate::torrent::TorrentEntry;
 use crate::torrent::{TorrentId, TransferPhase};
 use dashmap::DashMap;
-use rand::Rng;
+use rand::RngExt;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 /// Effective caps for one scrape: each direction is either **0** or the full `reference_speed`

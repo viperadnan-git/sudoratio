@@ -1,9 +1,7 @@
 //! Peer id algorithms: `regex` (charset pattern) and `random_pool_with_checksum` (with golden vectors).
 
-use rand::rngs::StdRng;
-use rand::Rng;
-use rand::RngCore;
-use rand::SeedableRng;
+use rand::rngs::{StdRng, SysRng};
+use rand::{Rng, RngExt, SeedableRng};
 use regex::Regex;
 
 use super::codec::expand_charset;
@@ -93,7 +91,7 @@ impl RandomPoolChecksumState {
             ));
         }
         let pool_source = characters_pool.to_string();
-        let rng = StdRng::try_from_os_rng().map_err(|e| {
+        let rng = StdRng::try_from_rng(&mut SysRng).map_err(|e| {
             SudoratioError::PlaceholderBuild(format!("RANDOM_POOL_WITH_CHECKSUM: rng: {e}"))
         })?;
         Ok(Self {
@@ -112,7 +110,7 @@ impl RandomPoolChecksumState {
     }
 
     fn reseed_rng(&mut self) {
-        self.rng = StdRng::from_os_rng();
+        self.rng = rand::make_rng();
         self.refresh_seed_after = random_int_10_to_50();
     }
 
