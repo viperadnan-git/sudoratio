@@ -2,55 +2,47 @@
 
 const SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
-export function fmtBytes(bytes?: number | null): string {
-  const n = bytes ?? 0;
-  if (n === 0) return "0 B";
+function fmtUnits(n: number, base: number): string {
   let v = n;
   let i = 0;
-  while (v >= 1024 && i < SIZE_UNITS.length - 1) {
-    v /= 1024;
+  while (v >= base && i < SIZE_UNITS.length - 1) {
+    v /= base;
     i++;
   }
-  if (i === 0) {
-    return `${Math.round(v)} ${SIZE_UNITS[i]}`;
-  }
-  if (v >= 100) {
-    return `${v.toFixed(0)} ${SIZE_UNITS[i]}`;
-  }
-  const trimmed = v.toFixed(2).replace(/\.?0+$/, "");
-  return `${trimmed} ${SIZE_UNITS[i]}`;
+  const digits = i === 0 || v >= 100 ? 0 : 2;
+  return `${Number(v.toFixed(digits))} ${SIZE_UNITS[i]}`;
 }
 
-export function fmtSpeed(bps?: number | null): string {
-  return `${fmtBytes(bps)}/s`;
-}
+/** Sizes step by 1024, like torrent clients. */
+export const fmtBytes = (bytes?: number | null) => fmtUnits(bytes ?? 0, 1024);
 
-export function shortHash(hash?: string | null): string {
-  if (!hash) return "";
-  return hash.length > 12 ? `${hash.slice(0, 6)}…${hash.slice(-6)}` : hash;
+/** Speeds step by 1000, like the KB/s limits in a preset. */
+export const fmtSpeed = (bps?: number | null) =>
+  `${fmtUnits(bps ?? 0, 1000)}/s`;
+
+const TIME_UNITS = [
+  ["d", 86_400],
+  ["h", 3_600],
+  ["m", 60],
+  ["s", 1],
+] as const;
+
+/** The two largest units, without zeros: 45s, 2m3s, 30m, 1h5m, 3d4h. */
+export function fmtDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  const s = Math.ceil(seconds);
+  const i = TIME_UNITS.findIndex(([, size]) => s >= size);
+  if (i < 0) return "0s";
+  const [unit, size] = TIME_UNITS[i];
+  const next = TIME_UNITS[i + 1];
+  const rest = next ? Math.floor((s % size) / next[1]) : 0;
+  return `${Math.floor(s / size)}${unit}${rest ? `${rest}${next[0]}` : ""}`;
 }
 
 export function fmtRelativeTime(unixMs?: number | null): string {
-  if (!unixMs || unixMs === 0) return "never";
+  if (!unixMs) return "never";
   const diff = Date.now() - unixMs;
-  if (diff < 0) return "in the future";
-  const s = Math.round(diff / 1000);
-  if (s < 60) return `${s}s ago`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.round(h / 24);
-  return `${d}d ago`;
-}
-
-export function fmtCountdown(remainingMs: number): string {
-  if (remainingMs <= 0) return "now";
-  const totalSecs = Math.ceil(remainingMs / 1000);
-  const m = Math.floor(totalSecs / 60);
-  const s = totalSecs % 60;
-  if (m === 0) return `${s}s`;
-  return `${m}:${s.toString().padStart(2, "0")}`;
+  return diff < 0 ? "in the future" : `${fmtDuration(diff / 1000)} ago`;
 }
 
 export function fmtRatio(
@@ -63,14 +55,12 @@ export function fmtRatio(
   return (u / s).toFixed(2);
 }
 
-export function fmtDurationShort(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "—";
-  const s = Math.ceil(seconds);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ${m % 60}m`;
-  const d = Math.floor(h / 24);
-  return `${d}d ${h % 24}h`;
+/** Share downloaded, 0–1. Null unless the torrent is downloading. */
+export function downloadProgress(t: {
+  state: string;
+  size?: number | null;
+  left?: number | null;
+}): number | null {
+  if (t.state !== "downloading" || !t.size) return null;
+  return Math.max(0, Math.min(1, 1 - (t.left ?? t.size) / t.size));
 }

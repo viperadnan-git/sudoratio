@@ -1,19 +1,25 @@
 import { createFileRoute } from "@tanstack/react-router";
-import {
-  AlertTriangle,
-  Check,
-  ChevronRight,
-  Copy,
-  Eye,
-  Pencil,
-  Plus,
-  Trash2,
-} from "lucide-react";
+import { Check, ChevronDown, Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-
 import { DiffList, type DiffListItem } from "@/components/diff-list";
+import { PageHeader } from "@/components/page-header";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardRows,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -22,7 +28,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { useLast } from "@/hooks/use-last";
 import {
   useActivateVariant,
   useClientSource,
@@ -62,13 +76,14 @@ function ClientsPage() {
   const [viewingClient, setViewingClient] = useState<string | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
 
-  const [selectedClient, setSelectedClient] = useState<string | null>(null);
+  // Undefined until the user picks: the active client starts open. Null means collapsed.
+  const [picked, setPicked] = useState<string | null>();
+  const selectedClient = picked === undefined ? active?.client : picked;
 
   const clients = useMemo(() => groupByClient(list), [list]);
 
-  useEffect(() => {
-    if (!selectedClient && active) setSelectedClient(active.client);
-  }, [active, selectedClient]);
+  // Phones expand one client at a time and may collapse it; wide screens always show one.
+  const shown = clients.find((c) => c.client === selectedClient) ?? clients[0];
 
   const onCloneFromSource = (client: string, source: string) =>
     setEditorTarget({
@@ -90,23 +105,23 @@ function ClientsPage() {
       extendingClient: client,
     });
 
+  const variantsProps = {
+    onActivate: setPendingActivate,
+    onView: setViewingClient,
+    onClone: onCloneFromSource,
+    onEdit: onEditFromSource,
+    onExtend: onExtendBundled,
+    onDeleteClient: setPendingDeleteClient,
+  };
+
   return (
-    <div className="px-3 pb-12 pt-4 md:px-6 md:pt-6">
-      {/* ── Header ── */}
-      <header className="mb-5 flex items-end justify-between gap-4 md:mb-7">
-        <div>
-          <div className="eyebrow mb-1.5">Operations · Clients</div>
-          <h1 className="text-[22px] font-semibold leading-tight tracking-tight md:text-[28px]">
-            Emulated clients
-          </h1>
-          <p className="mt-1.5 max-w-md font-mono text-[11.5px] text-muted-foreground">
-            the active variant shapes every announce sent to trackers
-          </p>
-        </div>
+    <>
+      <PageHeader
+        title="Clients"
+        description="The torrent client trackers see when you announce."
+      >
         <Button
-          size="sm"
           variant="outline"
-          className="h-8 gap-1.5 px-3 text-[12px]"
           onClick={() =>
             setEditorTarget({
               mode: "create",
@@ -115,62 +130,87 @@ function ClientsPage() {
             })
           }
         >
-          <Plus className="size-3.5" strokeWidth={2} /> Register
+          <Plus /> New client
         </Button>
-      </header>
+      </PageHeader>
 
-      {/* ── Active hero ── */}
-      <ActiveHero
-        active={active}
-        onView={(client) => setViewingClient(client)}
-        onEdit={onEditFromSource}
-        onClone={onCloneFromSource}
-      />
-
-      {/* ── Gallery + variant strip ── */}
-      {profiles.isLoading ? (
-        <p className="mt-6 font-mono text-[12px] text-muted-foreground">
-          › loading clients…
-        </p>
-      ) : clients.length === 0 ? (
-        <EmptyClients />
-      ) : (
-        <>
-          <header className="mt-6 flex items-center justify-between md:mt-8">
-            <span className="eyebrow-strong">Library</span>
-            <span className="num text-[11px] text-muted-foreground">
-              {clients.length.toString().padStart(2, "0")} CLIENTS ·{" "}
-              {list.length.toString().padStart(2, "0")} VARIANTS
+      <Card className="mb-4">
+        <CardHeader>
+          <CardTitle className="text-muted-foreground">Announcing as</CardTitle>
+          <p className="text-4xl leading-tight break-words md:text-6xl">
+            {active ? active.client : "No client"}{" "}
+            <span className="text-muted-foreground tabular-nums">
+              {active?.version}
             </span>
-          </header>
+          </p>
+          <CardDescription>
+            {active
+              ? "Used by every preset that does not choose its own client."
+              : "Activate a version below to start announcing."}
+          </CardDescription>
+        </CardHeader>
+      </Card>
 
-          <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
-            {clients.map((c) => (
-              <ClientTile
-                key={c.client}
-                c={c}
-                selected={selectedClient === c.client}
-                onSelect={() =>
-                  setSelectedClient((prev) =>
-                    prev === c.client ? null : c.client,
-                  )
-                }
+      {clients.length === 0 ? (
+        <Empty className="py-16">
+          <EmptyHeader>
+            <EmptyTitle>
+              {profiles.isLoading ? "Loading clients…" : "No clients yet"}
+            </EmptyTitle>
+            {!profiles.isLoading && (
+              <EmptyDescription>
+                Create one from a TOML file to start announcing.
+              </EmptyDescription>
+            )}
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div className="items-start gap-4 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+          <ul className="max-md:-mx-4 max-md:divide-y max-md:border-y md:grid md:gap-3">
+            {clients.map((c) => {
+              const expanded = selectedClient === c.client;
+              return (
+                <Collapsible
+                  key={c.client}
+                  asChild
+                  open={expanded}
+                  onOpenChange={(v) => setPicked(v ? c.client : null)}
+                >
+                  <li>
+                    <Card
+                      bleed
+                      className={cn(
+                        "gap-0 py-0 max-md:mx-0",
+                        c === shown && "lg:raised",
+                      )}
+                    >
+                      <ClientButton c={c} />
+                      <CollapsibleContent className="pb-5 lg:hidden">
+                        <ClientVariants c={c} {...variantsProps} />
+                      </CollapsibleContent>
+                    </Card>
+                  </li>
+                </Collapsible>
+              );
+            })}
+          </ul>
+          {shown && (
+            <Card className="sticky top-24 hidden lg:flex">
+              <CardHeader>
+                <CardTitle className="text-xl">{shown.client}</CardTitle>
+                <CardAction>
+                  <Badge>{originLabel(shown)}</Badge>
+                </CardAction>
+              </CardHeader>
+              <ClientVariants
+                key={shown.client}
+                c={shown}
+                className="max-h-[calc(100dvh-19rem)] overflow-y-auto overscroll-contain scroll-fade"
+                {...variantsProps}
               />
-            ))}
-          </div>
-
-          {selectedClient && (
-            <VariantDrawer
-              c={clients.find((f) => f.client === selectedClient) ?? clients[0]}
-              onActivate={setPendingActivate}
-              onView={(client) => setViewingClient(client)}
-              onClone={onCloneFromSource}
-              onEdit={onEditFromSource}
-              onExtend={onExtendBundled}
-              onDeleteClient={setPendingDeleteClient}
-            />
+            </Card>
           )}
-        </>
+        </div>
       )}
 
       <ActivateDialog
@@ -194,192 +234,45 @@ function ClientsPage() {
         target={editorTarget}
         onClose={() => setEditorTarget(null)}
       />
-    </div>
+    </>
   );
 }
 
-/* ───────────────────────── active hero ───────────────────────── */
+/* ───────────────────────── client list ───────────────────────── */
 
-function ActiveHero({
-  active,
-  onView,
-  onEdit,
-  onClone,
-}: {
-  active: ClientProfileSummary | null;
-  onView: (client: string) => void;
-  onClone: (client: string, source: string) => void;
-  onEdit: (client: string, source: string) => void;
-}) {
-  const [pendingAction, setPendingAction] = useState<null | "clone" | "edit">(
-    null,
-  );
-  const lazy = useClientSource(pendingAction && active ? active.client : null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: callbacks are stable; rerunning when pending+data resolve is the whole point
-  useEffect(() => {
-    if (!pendingAction || !active || !lazy.data) return;
-    if (pendingAction === "clone") onClone(active.client, lazy.data.toml);
-    if (pendingAction === "edit") onEdit(active.client, lazy.data.toml);
-    setPendingAction(null);
-  }, [pendingAction, lazy.data]);
-
-  if (!active) {
-    return (
-      <section className="overflow-hidden rounded-md border border-dashed bg-card/30 px-4 py-6">
-        <div className="flex items-center gap-3">
-          <AlertTriangle className="size-4 text-warn" strokeWidth={2} />
-          <span className="font-mono text-[12px] text-muted-foreground">
-            no active client variant · select one below to start announcing
-          </span>
-        </div>
-      </section>
-    );
-  }
-
-  return (
-    <section className="relative overflow-hidden rounded-md border border-success/35 bg-card">
-      <div
-        className="pointer-events-none absolute inset-y-0 left-0 w-px bg-success"
-        aria-hidden="true"
-      />
-      <div
-        className="pointer-events-none absolute inset-0 opacity-[0.06]"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle at 10% 0%, var(--success) 0%, transparent 55%)",
-        }}
-        aria-hidden="true"
-      />
-
-      <div className="relative flex flex-col gap-4 px-4 py-4 md:flex-row md:items-center md:gap-6 md:px-5 md:py-5">
-        {/* Identity */}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-success">
-            <span className="dot-live" aria-hidden="true" />
-            <span className="eyebrow-strong text-success">Active</span>
-          </div>
-          <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h2
-              className="num text-[20px] font-semibold leading-tight md:text-[24px]"
-              title={active.client}
-            >
-              {active.client}
-            </h2>
-            <span className="num text-[14px] text-muted-foreground md:text-[15px]">
-              v{active.version}
-            </span>
-            <EditableTag editable={active.editable} />
-          </div>
-          <div
-            className="mt-1.5 truncate font-mono text-[10.5px] text-muted-foreground/80"
-            title={active.id}
-          >
-            {active.id}
-          </div>
-        </div>
-
-        {/* Actions */}
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => onView(active.client)}
-            className="h-8 gap-1.5 px-3 text-[12px]"
-          >
-            <Eye className="size-3.5" strokeWidth={2} /> Source
-          </Button>
-          {active.editable ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setPendingAction("edit")}
-              className="h-8 gap-1.5 px-3 text-[12px]"
-              disabled={pendingAction === "edit"}
-            >
-              <Pencil className="size-3.5" strokeWidth={2} /> Edit
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setPendingAction("clone")}
-              className="h-8 gap-1.5 px-3 text-[12px]"
-              disabled={pendingAction === "clone"}
-            >
-              <Copy className="size-3.5" strokeWidth={2} /> Clone &amp; edit
-            </Button>
-          )}
-        </div>
-      </div>
-    </section>
-  );
+function originLabel(c: Client): string {
+  if (!c.editable) return "Built in";
+  return c.hasBundled ? "Built in, extended" : "Yours";
 }
 
-/* ───────────────────────── client tile ───────────────────────── */
-
-function ClientTile({
-  c,
-  selected,
-  onSelect,
-}: {
-  c: Client;
-  selected: boolean;
-  onSelect: () => void;
-}) {
+function ClientButton({ c }: { c: Client }) {
   const activeVariant = c.variants.find((p) => p.active);
-
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-pressed={selected}
-      className={cn(
-        "group relative overflow-hidden rounded-md border bg-card px-3 py-3 text-left transition-all",
-        "hover:bg-accent/40",
-        selected
-          ? "border-foreground/45 ring-1 ring-foreground/20"
-          : "border-border",
-        activeVariant && "border-success/40",
-      )}
-    >
+    <CollapsibleTrigger className="group flex min-h-18 w-full items-center gap-3 px-4 py-3 md:rounded-3xl md:px-5 text-left transition-colors hover:bg-muted/60 -outline-offset-2">
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-base font-medium">{c.client}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {c.variants.length} {c.variants.length === 1 ? "version" : "versions"}
+          {c.editable && `, ${originLabel(c).toLowerCase()}`}
+        </span>
+      </span>
       {activeVariant && (
-        <span
-          className="absolute inset-y-2 left-0 w-px bg-success"
-          aria-hidden="true"
-        />
+        <Badge variant="success">
+          <Check aria-hidden="true" />
+          {activeVariant.version}
+        </Badge>
       )}
-      <div className="flex items-center justify-between gap-2">
-        <div className="num truncate text-[13px] font-semibold leading-tight">
-          {c.client}
-        </div>
-        <ChevronRight
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground/60 transition-transform",
-            selected && "rotate-90 text-foreground",
-          )}
-          strokeWidth={2}
-        />
-      </div>
-
-      <div className="mt-1.5 flex items-baseline justify-between gap-2">
-        <div className="num truncate text-[11px] text-muted-foreground">
-          {c.variants.length} {c.variants.length === 1 ? "variant" : "variants"}
-          {c.editable && " · user"}
-        </div>
-        {activeVariant && (
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-success">
-            {activeVariant.version}
-          </span>
-        )}
-      </div>
-    </button>
+      <ChevronDown
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180 lg:-rotate-90!"
+      />
+    </CollapsibleTrigger>
   );
 }
 
-/* ───────────────────────── variant drawer ───────────────────────── */
-
-function VariantDrawer({
+function ClientVariants({
   c,
+  className,
   onActivate,
   onView,
   onClone,
@@ -388,6 +281,8 @@ function VariantDrawer({
   onDeleteClient,
 }: {
   c: Client;
+  /** Applied to the version list. */
+  className?: string;
   onActivate: (p: ClientProfileSummary) => void;
   onView: (client: string) => void;
   onClone: (client: string, source: string) => void;
@@ -408,166 +303,76 @@ function VariantDrawer({
   }, [pendingAction, lazy.data]);
 
   return (
-    <section className="mt-1.5 overflow-hidden rounded-md border bg-card">
-      <header className="flex items-center justify-between border-b px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="eyebrow hidden sm:inline">Selected</span>
-          <span className="num text-[12.5px] font-semibold">{c.client}</span>
-          <EditableTag editable={c.editable} />
-        </div>
-        <div className="flex items-center gap-1">
-          <span className="num text-[11px] text-muted-foreground">
-            {c.variants.length}
-            <span className="hidden sm:inline">
-              {" "}
-              {c.variants.length === 1 ? "variant" : "variants"}
-            </span>
-          </span>
-          {c.hasBundled && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => onExtend(c.client)}
-              title="Add a user variant on top of bundled"
-              className="ml-1 h-7 gap-1 px-2 text-[11px] font-semibold text-muted-foreground hover:text-foreground"
-            >
-              <Plus className="size-3.5" strokeWidth={2} /> Variant
-            </Button>
-          )}
+    <>
+      <CardContent className="flex flex-wrap gap-2 pb-4 lg:pb-0">
+        {c.hasBundled && (
           <Button
             size="sm"
-            variant="ghost"
-            onClick={() => onView(c.client)}
-            title="View doc"
-            className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+            variant="secondary"
+            onClick={() => onExtend(c.client)}
           >
-            <Eye className="size-3.5" strokeWidth={2} />
+            <Plus /> Add version
           </Button>
-          {c.editable ? (
-            <>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setPendingAction("edit")}
-                disabled={pendingAction === "edit"}
-                title="Edit doc"
-                className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
-              >
-                <Pencil className="size-3.5" strokeWidth={2} />
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => onDeleteClient(c)}
-                title="Delete client"
-                className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
-              >
-                <Trash2 className="size-3.5" strokeWidth={2} />
-              </Button>
-            </>
-          ) : (
+        )}
+        <Button size="sm" variant="secondary" onClick={() => onView(c.client)}>
+          View source
+        </Button>
+        {c.editable ? (
+          <>
             <Button
               size="sm"
-              variant="ghost"
-              onClick={() => setPendingAction("clone")}
-              disabled={pendingAction === "clone"}
-              title="Clone doc"
-              className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+              variant="secondary"
+              onClick={() => setPendingAction("edit")}
+              disabled={pendingAction === "edit"}
             >
-              <Copy className="size-3.5" strokeWidth={2} />
+              <Pencil /> Edit
             </Button>
-          )}
-        </div>
-      </header>
-      <ul className="divide-y">
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => onDeleteClient(c)}
+            >
+              <Trash2 /> Delete
+            </Button>
+          </>
+        ) : (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setPendingAction("clone")}
+            disabled={pendingAction === "clone"}
+          >
+            <Copy /> Duplicate
+          </Button>
+        )}
+      </CardContent>
+      <CardRows className={className}>
         {c.variants.map((p) => (
-          <VariantRow key={p.id} p={p} onActivate={onActivate} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function VariantRow({
-  p,
-  onActivate,
-}: {
-  p: ClientProfileSummary;
-  onActivate: (p: ClientProfileSummary) => void;
-}) {
-  return (
-    <li
-      className={cn(
-        "flex items-center gap-3 px-4 py-2.5 transition-colors",
-        p.active ? "bg-success/[0.05]" : "hover:bg-accent/25",
-      )}
-    >
-      {/* Status rail */}
-      <span
-        className={cn(
-          "flex size-5 shrink-0 items-center justify-center rounded-sm",
-          p.active
-            ? "bg-success/20 text-success"
-            : "bg-muted text-muted-foreground/40",
-        )}
-        aria-hidden="true"
-      >
-        {p.active ? (
-          <Check className="size-3" strokeWidth={2.5} />
-        ) : (
-          <span className="size-1.5 rounded-full bg-current" />
-        )}
-      </span>
-
-      {/* Version + id */}
-      <div className="flex min-w-0 flex-1 items-baseline gap-3">
-        <span
-          className={cn(
-            "num shrink-0 text-[13px] font-semibold tabular-nums",
-            p.active ? "text-success" : "text-foreground",
-          )}
-          title={p.version}
-        >
-          {p.version}
-        </span>
-        <span
-          className="fade-x num min-w-0 flex-1 truncate text-[10.5px] text-muted-foreground/75"
-          title={p.id}
-        >
-          {p.id}
-        </span>
-      </div>
-
-      {/* Activate */}
-      <div className="flex shrink-0 items-center gap-1">
-        {p.active ? (
-          <span className="inline-flex h-7 items-center rounded-md bg-success/15 px-2.5 text-[11px] font-semibold text-success">
-            Active
-          </span>
-        ) : (
-          <Button
-            size="sm"
-            variant="default"
-            onClick={() => onActivate(p)}
-            className="h-7 px-2.5 text-[11px] font-semibold"
+          <div
+            key={p.id}
+            className="flex min-h-15 items-center gap-3 px-4 py-2 md:pl-5"
           >
-            Activate
-          </Button>
-        )}
-      </div>
-    </li>
-  );
-}
-
-function EditableTag({ editable }: { editable: boolean }) {
-  return editable ? (
-    <span className="hidden shrink-0 rounded-sm border border-signal/40 bg-signal/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.16em] text-signal sm:inline">
-      User
-    </span>
-  ) : (
-    <span className="hidden shrink-0 rounded-sm border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.16em] text-muted-foreground sm:inline">
-      Bundled
-    </span>
+            <span className="min-w-0 flex-1 truncate text-base font-medium tabular-nums">
+              {p.version}
+              {p.editable && c.hasBundled && (
+                <span className="ml-2 text-xs font-normal text-muted-foreground">
+                  Yours
+                </span>
+              )}
+            </span>
+            {p.active ? (
+              <Badge variant="success">
+                <Check aria-hidden="true" /> Active
+              </Badge>
+            ) : (
+              <Button size="sm" variant="outline" onClick={() => onActivate(p)}>
+                Activate
+              </Button>
+            )}
+          </div>
+        ))}
+      </CardRows>
+    </>
   );
 }
 
@@ -629,28 +434,29 @@ function ActivateDialog({
     if (!target) return;
     try {
       await activate.mutateAsync(target.id);
-      toast.success("Active variant updated");
+      toast.success(`${target.client} ${target.version} activated`);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "activation failed");
+      toast.error(
+        e instanceof Error ? e.message : "Could not activate this version",
+      );
     } finally {
       onClose();
     }
   };
   const fmt = (p: ClientProfileSummary | null | undefined) =>
     p ? `${p.client} ${p.version}` : "—";
-  const rows: DiffListItem[] = target
-    ? [{ key: "variant", from: fmt(current), to: fmt(target) }]
+  const shown = useLast(target);
+  const rows: DiffListItem[] = shown
+    ? [{ key: "Client", from: fmt(current), to: fmt(shown) }]
     : [];
   return (
     <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <span className="eyebrow-strong">Switch · active variant</span>
-          <DialogTitle className="text-base font-semibold">
-            Activate variant
-          </DialogTitle>
-          <DialogDescription className="text-[12px]">
-            The new variant takes effect on the next announce.
+          <DialogTitle>Activate this version?</DialogTitle>
+          <DialogDescription>
+            Trackers see it from the next announce. The choice lasts until the
+            server restarts.
           </DialogDescription>
         </DialogHeader>
 
@@ -670,7 +476,7 @@ function ActivateDialog({
             onClick={onConfirm}
             disabled={activate.isPending}
           >
-            {activate.isPending ? "Applying…" : "Apply changes"}
+            {activate.isPending ? "Activating…" : "Activate"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -686,13 +492,16 @@ function DeleteDialog({
   onClose: () => void;
 }) {
   const del = useDeleteClient();
+  const shown = useLast(target);
   const onConfirm = async () => {
     if (!target) return;
     try {
       await del.mutateAsync(target.client);
       toast.success(`Deleted ${target.client}`);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "delete failed");
+      toast.error(
+        e instanceof Error ? e.message : "Could not delete the client",
+      );
     } finally {
       onClose();
     }
@@ -701,38 +510,13 @@ function DeleteDialog({
     <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <span className="eyebrow-strong text-destructive">
-            Destructive · delete
-          </span>
-          <DialogTitle className="flex items-center gap-2 text-base font-semibold">
-            <AlertTriangle
-              className="size-4 text-destructive"
-              strokeWidth={2}
-            />
-            Delete client
-          </DialogTitle>
-          <DialogDescription className="text-[12px]">
-            Removes the client and every variant under it. This cannot be
-            undone; you can re-register the doc later.
+          <DialogTitle>Delete {shown?.client}?</DialogTitle>
+          <DialogDescription>
+            {shown?.hasBundled
+              ? "Removes the versions you added. Built-in versions stay. This cannot be undone."
+              : `Removes ${shown?.variants.length === 1 ? "its version" : `all ${shown?.variants.length ?? 0} versions`}. This cannot be undone.`}
           </DialogDescription>
         </DialogHeader>
-
-        <div className="rounded-md border bg-card/40 px-3 py-2.5 font-mono text-[11.5px]">
-          <div className="flex items-baseline justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="eyebrow text-muted-foreground">client</div>
-              <div className="num mt-1 truncate text-foreground">
-                {target?.client}
-              </div>
-            </div>
-            <div className="shrink-0 text-right">
-              <div className="eyebrow text-muted-foreground">variants</div>
-              <div className="num mt-1 tabular-nums text-foreground">
-                {target?.variants.length ?? 0}
-              </div>
-            </div>
-          </div>
-        </div>
 
         <DialogFooter>
           <Button
@@ -766,24 +550,24 @@ function ViewSourceDialog({
   onClose: () => void;
   onClone: (source: string) => void;
 }) {
-  const q = useClientSource(client);
+  const shown = useLast(client);
+  const q = useClientSource(shown);
   return (
     <Dialog open={!!client} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
-          <span className="eyebrow-strong">Source · TOML</span>
-          <DialogTitle className="num text-base font-semibold break-all">
-            {client}
-          </DialogTitle>
-          <DialogDescription className="text-[12px]">
+          <DialogTitle>{shown}</DialogTitle>
+          <DialogDescription>
             {q.data?.editable
-              ? "User client doc — editable. Clone to duplicate."
-              : "Bundled client doc — read-only. Clone to make an editable copy."}
+              ? "Your client definition."
+              : "Built in and read-only. Duplicate it to make your own."}
           </DialogDescription>
         </DialogHeader>
-        <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-all rounded-md border bg-card/40 p-3 font-mono text-[11px] leading-snug text-foreground/85">
-          {q.isLoading ? "loading…" : (q.data?.toml ?? "")}
-        </pre>
+        <div className="rounded-2xl bg-muted">
+          <pre className="max-h-[60svh] overflow-y-auto overscroll-contain scroll-fade p-4 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap">
+            {q.isLoading ? "Loading…" : (q.data?.toml ?? "")}
+          </pre>
+        </div>
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={onClose}>
             Close
@@ -793,7 +577,7 @@ function ViewSourceDialog({
             onClick={() => q.data && onClone(q.data.toml)}
             disabled={!q.data}
           >
-            <Copy className="mr-1.5 size-3.5" strokeWidth={2} /> Clone
+            <Copy /> Duplicate
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -809,12 +593,13 @@ function EditorDialog({
   onClose: () => void;
 }) {
   const register = useRegisterClient();
+  const shown = useLast(target);
   const [toml, setToml] = useState("");
 
   const needSource =
-    !!target && target.originalClient !== null && !target.initialToml;
+    !!shown && shown.originalClient !== null && !shown.initialToml;
   const sourceQ = useClientSource(
-    needSource ? (target?.originalClient ?? null) : null,
+    needSource ? (shown?.originalClient ?? null) : null,
   );
   useEffect(() => {
     if (!target) return;
@@ -823,83 +608,43 @@ function EditorDialog({
     else setToml("");
   }, [target, sourceQ.data]);
 
-  if (!target) return null;
-  const titleByMode: Record<EditorMode, string> = {
-    create: "Register client",
-    clone: "Clone client",
-    edit: "Edit client",
-    extend: "Add variant on bundled client",
-  };
-  const eyebrowByMode: Record<EditorMode, string> = {
-    create: "Client · new",
-    clone: "Client · clone",
-    edit: "Client · edit",
-    extend: "Client · extension",
-  };
-  const submitLabel: Record<EditorMode, string> = {
-    create: "Register",
-    clone: "Register clone",
-    edit: "Save changes",
-    extend: "Add variant",
-  };
-  const pendingLabel: Record<EditorMode, string> = {
-    create: "Registering…",
-    clone: "Registering…",
-    edit: "Saving…",
-    extend: "Adding…",
-  };
+  if (!shown) return null;
+  const copy = editorCopy(shown);
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const out = await register.mutateAsync(toml);
-      toast.success(
-        target.mode === "edit"
-          ? `Updated ${out.client} · ${out.ids.length} variant(s)`
-          : `Registered ${out.client} · ${out.ids.length} variant(s)`,
-      );
+      toast.success(`${out.client} saved`);
       onClose();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "register failed");
+      toast.error(
+        err instanceof Error ? err.message : "Could not save the client",
+      );
     }
   };
 
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-3xl">
+    <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
-          <span className="eyebrow-strong">{eyebrowByMode[target.mode]}</span>
-          <DialogTitle className="text-base font-semibold">
-            {titleByMode[target.mode]}
-          </DialogTitle>
-          <DialogDescription className="text-[12px]">
-            {target.mode === "clone"
-              ? `Cloning ${target.originalClient}. Change the \`client\` field before saving.`
-              : target.mode === "edit"
-                ? `Editing ${target.originalClient}. Keep the \`client\` field the same to overwrite.`
-                : target.mode === "extend"
-                  ? `Add a user variant overlaying bundled ${target.extendingClient}. Only \`[[variant]]\` blocks; the bundled doc supplies the base.`
-                  : 'Provide a TOML client doc with `client = "…"` and one or more `[[variant]]` blocks.'}
-          </DialogDescription>
+          <DialogTitle>{copy.title}</DialogTitle>
+          <DialogDescription>{copy.description}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={onSubmit} className="space-y-3">
-          <Label htmlFor="toml" className="eyebrow-strong">
-            TOML source
-          </Label>
-          <textarea
+        <form onSubmit={onSubmit} className="grid gap-4">
+          <Label htmlFor="toml">Definition (TOML)</Label>
+          <Textarea
             id="toml"
             value={toml}
             onChange={(e) => setToml(e.target.value)}
             spellCheck={false}
-            className="h-[60vh] w-full resize-none rounded-md border bg-card/40 p-3 font-mono text-[11.5px] leading-snug text-foreground outline-none focus:border-foreground/40"
+            className="-mt-2 h-[50dvh] field-sizing-fixed resize-none rounded-2xl p-4 font-mono leading-relaxed md:text-xs"
           />
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" disabled={register.isPending || !toml}>
-              {register.isPending
-                ? pendingLabel[target.mode]
-                : submitLabel[target.mode]}
+              {register.isPending ? "Saving…" : copy.submit}
             </Button>
           </DialogFooter>
         </form>
@@ -908,15 +653,39 @@ function EditorDialog({
   );
 }
 
-function EmptyClients() {
-  return (
-    <div className="mt-6 rounded-md border border-dashed bg-card/30 p-10 text-center">
-      <div className="text-[13px] font-medium">No clients registered</div>
-      <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-        register a TOML client doc to start emulating
-      </p>
-    </div>
-  );
+function editorCopy(target: EditorTarget): {
+  title: string;
+  description: string;
+  submit: string;
+} {
+  switch (target.mode) {
+    case "create":
+      return {
+        title: "New client",
+        description:
+          "Set a client name and at least one [[variant]] block, one per version.",
+        submit: "Create client",
+      };
+    case "clone":
+      return {
+        title: `Duplicate ${target.originalClient}`,
+        description: "Change the client name before saving.",
+        submit: "Create client",
+      };
+    case "edit":
+      return {
+        title: `Edit ${target.originalClient}`,
+        description: "Keep the client name to overwrite this definition.",
+        submit: "Save changes",
+      };
+    case "extend":
+      return {
+        title: `Add a version to ${target.extendingClient}`,
+        description:
+          "Write only [[variant]] blocks. Everything else comes from the built-in client.",
+        submit: "Add version",
+      };
+  }
 }
 
 function extensionTemplate(client: string): string {

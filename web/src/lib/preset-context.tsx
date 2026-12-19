@@ -10,6 +10,8 @@ import {
   useState,
 } from "react";
 
+import { usePresets } from "@/lib/queries";
+
 const STORAGE_KEY = "sudoratio.preset.selected";
 
 interface PresetSelection {
@@ -49,5 +51,8 @@ export function PresetSelectionProvider({
 export function usePresetSelection(): PresetSelection {
   const ctx = useContext(Ctx);
   if (!ctx) throw new Error("usePresetSelection: missing provider");
-  return ctx;
+  const { data: presets } = usePresets();
+  // The stored preset may have been deleted, here or in another browser.
+  const gone = presets && !presets.some((p) => p.id === ctx.activeId);
+  return gone ? { ...ctx, activeId: "all" } : ctx;
 }

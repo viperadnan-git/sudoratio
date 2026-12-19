@@ -72,7 +72,6 @@ function Field({
   ...props
 }: React.ComponentProps<"div"> & VariantProps<typeof fieldVariants>) {
   return (
-    // biome-ignore lint/a11y/useSemanticElements: shadcn pattern keeps `<div role="group">` for layout flexibility
     <div
       role="group"
       data-slot="field"
@@ -200,10 +199,7 @@ function FieldError({
       <ul className="ml-4 flex list-disc flex-col gap-1">
         {uniqueErrors.map(
           (error, index) =>
-            error?.message && (
-              // biome-ignore lint/suspicious/noArrayIndexKey: error messages have no stable id; index is stable per render
-              <li key={index}>{error.message}</li>
-            ),
+            error?.message && <li key={index}>{error.message}</li>,
         )}
       </ul>
     );

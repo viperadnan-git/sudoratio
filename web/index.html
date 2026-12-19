@@ -3,11 +3,18 @@
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-		<meta name="theme-color" content="#0b0b0c" />
+		<meta name="theme-color" content="#000000" />
 		<link rel="icon" href="/favicon.ico" sizes="32x32" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any" />
 		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 		<link rel="manifest" href="/manifest.json" />
+		<link
+			rel="preload"
+			as="font"
+			type="font/woff2"
+			href="/node_modules/@fontsource-variable/urbanist/files/urbanist-latin-wght-normal.woff2"
+			crossorigin
+		/>
 		<title>sudoratio</title>
 		<script>
 			// Sync theme before React mounts to avoid a flash of the wrong theme. Mirrors
@@ -16,6 +23,11 @@
 				try {
 					const t = localStorage.getItem("sudoratio.theme");
 					document.documentElement.classList.toggle("dark", t !== "light");
+					if (t === "light") {
+						document
+							.querySelector('meta[name="theme-color"]')
+							.setAttribute("content", "#e7e7ec");
+					}
 				} catch {
 					document.documentElement.classList.add("dark");
 				}

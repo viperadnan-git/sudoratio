@@ -1,7 +1,4 @@
-// Generic "review-and-save" confirmation dialog with a diff list.
-// Used by Engine config save and per-preset policy save.
-
-import { Save } from "lucide-react";
+// "Review and save" confirmation with a diff list, for engine and preset saves.
 
 import { DiffList, type DiffListItem } from "@/components/diff-list";
 import { Button } from "@/components/ui/button";
@@ -14,66 +11,59 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+import { useLast } from "@/hooks/use-last";
+
 export function SaveConfirmDialog({
   open,
   onOpenChange,
   title,
   description,
-  eyebrow,
   items,
   pending,
-  confirmLabel = "Save changes",
-  pendingLabel = "Saving…",
+  confirmLabel,
   onConfirm,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   title: string;
-  description?: string;
-  eyebrow?: string;
+  description: string;
   items: DiffListItem[];
   pending: boolean;
-  confirmLabel?: string;
-  pendingLabel?: string;
+  confirmLabel: string;
   onConfirm: () => void | Promise<void>;
 }) {
+  const shown = useLast(open && items.length > 0 ? items : null) ?? [];
   return (
     <Dialog open={open} onOpenChange={(v) => !pending && onOpenChange(v)}>
-      <DialogContent className="sm:max-w-md md:max-w-lg [&>*]:min-w-0">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          {eyebrow && <span className="eyebrow-strong">{eyebrow}</span>}
-          <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
-          {description && (
-            <DialogDescription className="text-[12px]">
-              {description}
-            </DialogDescription>
-          )}
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
         {items.length === 0 ? (
-          <div className="rounded-md border border-dashed bg-card/30 p-6 text-center font-mono text-[11px] text-muted-foreground">
+          <p className="rounded-2xl bg-muted p-5 text-center text-muted-foreground">
             No changes
-          </div>
+          </p>
         ) : (
-          <DiffList items={items} />
+          <DiffList items={shown} />
         )}
 
-        <DialogFooter className="gap-2 sm:gap-2">
+        <DialogFooter>
           <Button
+            type="button"
             variant="ghost"
-            className="h-9"
             onClick={() => onOpenChange(false)}
             disabled={pending}
           >
             Cancel
           </Button>
           <Button
-            className="h-9 gap-1.5"
+            type="button"
             onClick={onConfirm}
             disabled={pending || items.length === 0}
           >
-            <Save className="size-3.5" strokeWidth={2} />
-            {pending ? pendingLabel : confirmLabel}
+            {pending ? "Saving…" : confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -1,9 +1,8 @@
-import { Check, ChevronDown, FileUp, Plus, X } from "lucide-react";
+import { Check, ChevronDown, FileUp, TriangleAlert, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { PresetPickerSheet } from "@/components/preset-picker-sheet";
+import { PresetPickerDialog } from "@/components/preset-picker-dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -13,7 +12,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+} from "@/components/ui/item";
 import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
 import { fmtBytes } from "@/lib/format";
 import { usePresetSelection } from "@/lib/preset-context";
@@ -22,7 +30,7 @@ import { cn } from "@/lib/utils";
 
 type ItemStatus = "pending" | "uploading" | "ok" | "duplicate" | "error";
 
-type Item = {
+type TorrentFile = {
   id: string;
   file: File;
   status: ItemStatus;
@@ -30,7 +38,7 @@ type Item = {
 };
 
 let nextItemId = 0;
-const newItem = (file: File): Item => ({
+const newItem = (file: File): TorrentFile => ({
   id: `${Date.now()}-${nextItemId++}`,
   file,
   status: "pending",
@@ -43,9 +51,10 @@ const onlyTorrents = (files: FileList | File[]) =>
       f.type === "application/x-bittorrent",
   );
 
-export function AddTorrentDialog() {
+/** `children` is the trigger button. */
+export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<Item[]>([]);
+  const [items, setItems] = useState<TorrentFile[]>([]);
   const [hover, setHover] = useState(false);
   const [downloadBeforeSeed, setDownloadBeforeSeed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -118,7 +127,7 @@ export function AddTorrentDialog() {
           setItemStatus(
             item.id,
             "error",
-            e instanceof Error ? e.message : "add failed",
+            e instanceof Error ? e.message : "Could not add this file",
           );
           failed += 1;
         }
@@ -130,7 +139,7 @@ export function AddTorrentDialog() {
     if (added) parts.push(`${added} added`);
     if (duplicate) parts.push(`${duplicate} already present`);
     if (failed) parts.push(`${failed} failed`);
-    const summary = parts.join(" · ");
+    const summary = parts.join(", ");
 
     if (failed === 0) {
       toast.success(summary || "Done");
@@ -158,25 +167,15 @@ export function AddTorrentDialog() {
         if (!v) reset();
       }}
     >
-      <DialogTrigger asChild>
-        <Button size="sm" className="h-8 gap-1.5 px-3 text-[12px]">
-          <Plus className="size-3.5" strokeWidth={2} />
-          Add torrent
-        </Button>
-      </DialogTrigger>
+      <DialogTrigger asChild>{children}</DialogTrigger>
 
-      <DialogContent className="sm:max-w-md md:max-w-lg lg:max-w-2xl [&>*]:min-w-0">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <span className="eyebrow-strong">
+          <DialogTitle>Add torrents</DialogTitle>
+          <DialogDescription>
             {items.length === 0
-              ? "New torrent"
-              : `Queue · ${items.length} · ${fmtBytes(totalBytes)}`}
-          </span>
-          <DialogTitle className="text-base font-semibold">
-            Drop torrents to start simulation
-          </DialogTitle>
-          <DialogDescription className="text-[12px]">
-            Files are added one-by-one in order.
+              ? "Announcing starts as soon as a slot is free."
+              : `${items.length} ${items.length === 1 ? "file" : "files"}, ${fmtBytes(totalBytes)}`}
           </DialogDescription>
         </DialogHeader>
 
@@ -211,78 +210,68 @@ export function AddTorrentDialog() {
           }}
           disabled={busy}
           className={cn(
-            "group relative flex w-full flex-col items-center justify-center gap-2 rounded-md border border-dashed border-border bg-card/40 px-4 py-6 text-center transition-colors",
-            hover && "border-signal bg-signal/5",
-            items.length > 0 && !hover && "border-foreground/25",
-            busy && "cursor-not-allowed opacity-50",
+            "flex w-full items-center justify-center gap-3 rounded-2xl border border-dashed border-input px-4 font-medium transition-colors hover:bg-accent disabled:opacity-50",
+            items.length === 0 ? "flex-col py-10" : "py-4",
+            hover && "border-foreground bg-accent",
           )}
         >
-          <FileUp
-            className={cn(
-              "size-6 text-muted-foreground transition-colors",
-              hover && "text-signal",
-            )}
-            strokeWidth={1.5}
-          />
-          <div className="space-y-0.5">
-            <div className="text-[13px] font-medium">
-              {items.length === 0
-                ? "Click or drop files here"
-                : "Append more to the queue"}
-            </div>
-            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              torrent only · multi-select supported
-            </div>
-          </div>
+          <FileUp aria-hidden="true" className="size-6" strokeWidth={1.75} />
+          {items.length === 0 ? "Choose or drop .torrent files" : "Add more"}
         </button>
 
         {items.length > 0 && (
-          <ol
-            className={cn(
-              "min-w-0 space-y-px overflow-hidden rounded-md border border-border bg-card/40",
-              items.length > 4 && "max-h-64 overflow-y-auto",
-            )}
-          >
-            {items.map((item) => (
-              <ItemRow
-                key={item.id}
-                item={item}
-                onRemove={busy ? undefined : () => removeItem(item.id)}
-              />
-            ))}
-          </ol>
+          <div className="rounded-2xl bg-muted">
+            <ol className="max-h-60 divide-y overflow-y-auto overscroll-contain scroll-fade">
+              {items.map((item) => (
+                <ItemRow
+                  key={item.id}
+                  item={item}
+                  onRemove={busy ? undefined : () => removeItem(item.id)}
+                />
+              ))}
+            </ol>
+          </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => setPickerOpen(true)}
-          disabled={busy}
-          className={cn(
-            "flex w-full cursor-pointer items-center justify-between gap-3 rounded-md border bg-card px-3 py-2.5 text-left transition-colors hover:bg-foreground/[0.03]",
-          )}
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <div className="divide-y rounded-2xl bg-muted">
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            disabled={busy}
+            className="flex min-h-14 w-full items-center gap-3 rounded-t-2xl px-4 text-left"
+          >
+            <span className="flex-1 font-medium">Preset</span>
             <span
               aria-hidden="true"
-              className="size-2.5 shrink-0 rounded-full ring-1 ring-foreground/10"
+              className="size-2.5 shrink-0 rounded-full"
               style={{ background: pickedPreset?.color ?? "#64748b" }}
             />
-            <div className="min-w-0">
-              <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground/70">
-                Preset
-              </div>
-              <div className="text-[13px] font-medium leading-tight">
-                {pickedPreset?.name ?? "Default"}
-              </div>
-            </div>
+            <span className="truncate">{pickedPreset?.name ?? "Default"}</span>
+            <ChevronDown
+              aria-hidden="true"
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+          </button>
+          <div className="flex min-h-14 items-center gap-3 px-4 py-2">
+            <Label
+              htmlFor="download-before-seed"
+              className="flex-1 flex-col items-start gap-1"
+            >
+              Download first
+              <span className="text-xs font-normal text-muted-foreground">
+                Simulate the download before seeding
+              </span>
+            </Label>
+            <Switch
+              id="download-before-seed"
+              checked={downloadBeforeSeed}
+              onCheckedChange={setDownloadBeforeSeed}
+              disabled={busy}
+            />
           </div>
-          <ChevronDown
-            className="size-3.5 shrink-0 text-muted-foreground"
-            strokeWidth={2}
-          />
-        </button>
+        </div>
 
-        <PresetPickerSheet
+        <PresetPickerDialog
           open={pickerOpen}
           onOpenChange={setPickerOpen}
           selectedId={presetId}
@@ -290,39 +279,19 @@ export function AddTorrentDialog() {
             setPresetId(id);
             setPickerOpen(false);
           }}
-          title="Choose preset"
-          description="Applies to every file in this batch."
+          title="Choose a preset"
+          description="Applies to every file you are adding."
         />
 
-        <div className="flex min-w-0 items-center gap-2.5 ms-auto">
-          <Checkbox
-            id="download-before-seed"
-            checked={downloadBeforeSeed}
-            onCheckedChange={(v) => setDownloadBeforeSeed(!!v)}
-            disabled={busy}
-          />
-          <Label
-            htmlFor="download-before-seed"
-            className="cursor-pointer font-mono text-[12px] leading-none"
-          >
-            Download before seed
-          </Label>
-        </div>
-
-        <DialogFooter className="gap-2 sm:gap-2">
+        <DialogFooter>
           <Button
             variant="ghost"
-            className="h-9"
             onClick={() => setOpen(false)}
             disabled={busy}
           >
             Cancel
           </Button>
-          <Button
-            className="h-9"
-            disabled={items.length === 0 || busy}
-            onClick={onSubmit}
-          >
+          <Button disabled={items.length === 0 || busy} onClick={onSubmit}>
             {submitLabel}
           </Button>
         </DialogFooter>
@@ -331,91 +300,59 @@ export function AddTorrentDialog() {
   );
 }
 
-type ItemRowProps = {
-  item: Item;
+function ItemRow({
+  item,
+  onRemove,
+}: {
+  item: TorrentFile;
   onRemove?: () => void;
-};
-
-function ItemRow({ item, onRemove }: ItemRowProps) {
+}) {
   return (
-    <li
-      className={cn(
-        "group flex min-w-0 items-center gap-2.5 px-3 py-2 transition-colors",
-        item.status === "uploading" && "bg-signal/5",
-        item.status === "ok" && "bg-success/5",
-        item.status === "error" && "bg-destructive/5",
-      )}
-    >
-      <StatusDot status={item.status} />
-
-      <div className="min-w-0 flex-1 overflow-hidden">
-        <div
-          className="num block w-full truncate text-[12px] font-medium"
-          title={item.file.name}
-        >
-          {item.file.name}
-        </div>
-        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          <span className="num shrink-0">{fmtBytes(item.file.size)}</span>
-          {item.message && (
-            <>
-              <span className="shrink-0 text-muted-foreground/50">·</span>
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate normal-case",
-                  item.status === "duplicate" && "text-muted-foreground",
-                  item.status === "error" && "text-destructive",
-                )}
-                title={item.message}
-              >
-                {item.message}
-              </span>
-            </>
+    <Item asChild className="flex-nowrap rounded-none py-2 pr-2 pl-4">
+      <li>
+        <ItemContent className="min-w-0 gap-0">
+          <ItemTitle
+            className="block max-w-full truncate"
+            title={item.file.name}
+          >
+            {item.file.name}
+          </ItemTitle>
+          <ItemDescription
+            className={cn(
+              "line-clamp-1",
+              item.status === "error" && "text-destructive",
+            )}
+            title={item.message}
+          >
+            {item.message ?? fmtBytes(item.file.size)}
+          </ItemDescription>
+        </ItemContent>
+        <ItemActions>
+          <ItemStatusIcon status={item.status} />
+          {onRemove && item.status !== "ok" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onRemove}
+              aria-label={`Remove ${item.file.name}`}
+            >
+              <X />
+            </Button>
           )}
-        </div>
-      </div>
-
-      {onRemove && item.status !== "ok" && item.status !== "uploading" && (
-        <button
-          type="button"
-          onClick={onRemove}
-          aria-label={`Remove ${item.file.name}`}
-          className="shrink-0 rounded p-1 text-muted-foreground/60 opacity-0 transition-all hover:bg-foreground/5 hover:text-foreground group-hover:opacity-100"
-        >
-          <X className="size-3.5" strokeWidth={1.75} />
-        </button>
-      )}
-    </li>
+        </ItemActions>
+      </li>
+    </Item>
   );
 }
 
-function StatusDot({ status }: { status: ItemStatus }) {
-  if (status === "uploading") {
+function ItemStatusIcon({ status }: { status: ItemStatus }) {
+  if (status === "uploading") return <Spinner aria-label="Adding" />;
+  if (status === "ok")
+    return <Check className="size-4 text-success" aria-label="Added" />;
+  if (status === "error")
     return (
-      <span className="relative inline-flex size-2 shrink-0 items-center justify-center text-signal">
-        <span className="absolute inline-flex size-2 animate-ping rounded-full bg-signal/60" />
-        <span className="relative inline-flex size-1.5 rounded-full bg-signal" />
-      </span>
+      <TriangleAlert className="size-4 text-destructive" aria-label="Failed" />
     );
-  }
-  if (status === "ok") {
-    return (
-      <span className="inline-flex size-2 shrink-0 items-center justify-center text-success">
-        <Check className="size-3" strokeWidth={3} />
-      </span>
-    );
-  }
-  if (status === "duplicate") {
-    return (
-      <span className="inline-flex size-2 shrink-0 rounded-full border border-muted-foreground/60 bg-transparent" />
-    );
-  }
-  if (status === "error") {
-    return (
-      <span className="inline-flex size-2 shrink-0 rounded-full bg-destructive" />
-    );
-  }
-  return (
-    <span className="inline-flex size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
-  );
+  return null;
 }

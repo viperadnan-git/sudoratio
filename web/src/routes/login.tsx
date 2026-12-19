@@ -1,11 +1,11 @@
 import { useForm, useStore } from "@tanstack/react-form";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ApiError, api } from "@/lib/api";
@@ -16,7 +16,6 @@ import {
   setToken,
 } from "@/lib/auth";
 import { loginSchema } from "@/lib/schemas";
-import { cn } from "@/lib/utils";
 
 const searchSchema = z.object({
   redirect: z.string().optional().catch(undefined),
@@ -66,85 +65,52 @@ function LoginPage() {
   const isSubmitting = useStore(form.store, (s) => s.isSubmitting);
 
   return (
-    <div className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-background pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
-      <div
-        className="bg-grid pointer-events-none absolute inset-0 opacity-[0.35]"
-        aria-hidden="true"
-      />
-      <Crosshair className="left-4 top-4" />
-      <Crosshair className="right-4 top-4" />
-      <Crosshair className="bottom-4 left-4" />
-      <Crosshair className="bottom-4 right-4" />
-
-      <div className="relative w-full max-w-[400px]">
-        <div className="mb-6 flex items-center gap-2">
+    <main className="grid min-h-dvh place-items-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <Card className="w-full max-w-sm gap-8 py-7">
+        <CardContent className="px-7">
           <Logo />
-          <span className="brand text-[14px]">sudoratio</span>
-        </div>
+          <h1 className="mt-10 text-3xl leading-tight font-medium tracking-tight">
+            Sign in
+          </h1>
+          <p className="mt-1 text-muted-foreground">
+            Use the password this server was started with.
+          </p>
+        </CardContent>
 
-        <div className="overflow-hidden rounded-md border bg-card">
-          <div className="border-b px-5 py-4">
-            <div className="eyebrow mb-1.5">Authenticate</div>
-            <h1 className="text-[18px] font-semibold leading-tight">
-              Restricted console
-            </h1>
-            <p className="mt-1.5 font-mono text-[11.5px] text-muted-foreground">
-              single-password access
-            </p>
-          </div>
-
+        <CardContent className="px-7">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               form.handleSubmit();
             }}
-            className="space-y-4 p-5"
+            className="space-y-4"
           >
             <form.Field name="password">
               {(field) => {
                 const isInvalid =
                   field.state.meta.isTouched && !field.state.meta.isValid;
                 return (
-                  <Field data-invalid={isInvalid} className="space-y-2">
-                    <FieldLabel htmlFor={field.name} className="eyebrow">
-                      Password
-                    </FieldLabel>
-                    <div className="relative">
-                      <KeyRound
-                        className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-                        strokeWidth={1.75}
+                  <Field data-invalid={isInvalid}>
+                    <FieldLabel htmlFor={field.name}>Password</FieldLabel>
+                    <Input
+                      id={field.name}
+                      name={field.name}
+                      type="password"
+                      autoComplete="current-password"
+                      autoFocus
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      aria-invalid={isInvalid}
+                      className="h-12"
+                    />
+                    {isInvalid && (
+                      <FieldError
+                        errors={field.state.meta.errors.map((e) =>
+                          typeof e === "string" ? { message: e } : e,
+                        )}
                       />
-                      <Input
-                        id={field.name}
-                        name={field.name}
-                        type="password"
-                        autoComplete="current-password"
-                        autoFocus
-                        value={field.state.value}
-                        onBlur={field.handleBlur}
-                        onChange={(e) => field.handleChange(e.target.value)}
-                        aria-invalid={isInvalid}
-                        className="h-10 pl-9 font-mono text-[13px]"
-                        placeholder="••••••••"
-                      />
-                    </div>
-                    <div
-                      aria-hidden={!isInvalid}
-                      className={cn(
-                        "grid transition-[grid-template-rows,opacity,margin-top] duration-200 ease-out",
-                        isInvalid
-                          ? "mt-1 grid-rows-[1fr] opacity-100"
-                          : "mt-0 grid-rows-[0fr] opacity-0",
-                      )}
-                    >
-                      <div className="min-h-0 overflow-hidden">
-                        <FieldError
-                          errors={field.state.meta.errors.map((e) =>
-                            typeof e === "string" ? { message: e } : e,
-                          )}
-                        />
-                      </div>
-                    </div>
+                    )}
                   </Field>
                 );
               }}
@@ -152,31 +118,15 @@ function LoginPage() {
 
             <Button
               type="submit"
-              className="h-10 w-full gap-2 text-[13px]"
+              size="lg"
+              className="w-full"
               disabled={isSubmitting}
             >
-              {isSubmitting ? "Verifying…" : "Sign in"}
-              <ArrowRight className="size-4" strokeWidth={2} />
+              {isSubmitting ? "Signing in…" : "Sign in"}
             </Button>
           </form>
-        </div>
-
-        <p className="mt-6 text-center font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground/70">
-          tracker · announce · simulator
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function Crosshair({ className }: { className?: string }) {
-  return (
-    <span
-      className={`pointer-events-none absolute size-3 ${className ?? ""}`}
-      aria-hidden="true"
-    >
-      <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-foreground/30" />
-      <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-foreground/30" />
-    </span>
+        </CardContent>
+      </Card>
+    </main>
   );
 }
