@@ -1,49 +1,81 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
-  Activity,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronUp,
-  Clock,
-  Cpu,
-  HardDrive,
-  Inbox,
-  MemoryStick,
-  Scale,
-  Timer,
-  TrendingDown,
-  TrendingUp,
-  Users,
+  Files,
+  Search,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { z } from "zod";
 
-import { AddTorrentDialog } from "@/components/add-torrent-dialog";
+import { NextAnnounce, nextAnnounceMs } from "@/components/next-announce";
 import { PresetChipStrip } from "@/components/preset-chip-strip";
 import { PresetPill } from "@/components/preset-pill";
+import { RatioBadge } from "@/components/ratio-badge";
+import { SlotsGauge } from "@/components/slots-gauge";
+import { SpeedChart } from "@/components/speed-chart";
 import {
   TorrentActions,
   TorrentActionsKebab,
   TorrentRowContextMenu,
-  useTorrentMenu,
+  useTorrentDialog,
 } from "@/components/torrent-actions";
 import { TorrentDetailSheet } from "@/components/torrent-detail-sheet";
-import { TorrentStatusBadge } from "@/components/torrent-status-badge";
-import { useNow } from "@/hooks/use-now";
 import {
-  fmtBytes,
-  fmtCountdown,
-  fmtRatio,
-  fmtSpeed,
-  shortHash,
-} from "@/lib/format";
+  describe,
+  TorrentStatusBadge,
+  TorrentStatusIcon,
+} from "@/components/torrent-status-badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select";
+import { Progress } from "@/components/ui/progress";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { downloadProgress, fmtBytes, fmtSpeed } from "@/lib/format";
 import { usePresetSelection } from "@/lib/preset-context";
 import {
+  presetsQuery,
   usePresets,
   useStats,
   useSystemUsage,
   useTorrents,
 } from "@/lib/queries";
-import type { Preset, Torrent } from "@/lib/types";
+import { speedPoints } from "@/lib/speed-history";
+import type { Torrent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const searchSchema = z.object({
@@ -52,6 +84,9 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/_authed/")({
   validateSearch: searchSchema,
+  // Chips wrap above the cards; waiting for them keeps the page from jumping on load.
+  loader: ({ context }) =>
+    context.queryClient.ensureQueryData(presetsQuery).catch(() => {}),
   component: TorrentsPage,
 });
 
@@ -65,6 +100,39 @@ type SortKey =
   | "swarm"
   | "next";
 type SortDir = "asc" | "desc";
+type Sort = { key: SortKey; dir: SortDir; userSet: boolean };
+
+const SORT_LABELS: Record<SortKey, string> = {
+  state: "Status",
+  name: "Name",
+  size: "Size",
+  ratio: "Ratio",
+  upload_speed: "Upload",
+  download_speed: "Download",
+  swarm: "Seeders",
+  next: "Next announce",
+};
+
+const ROW_STEP = 16;
+/** Typical row heights; they hold the page length until the real rows arrive. */
+const ROW_PX = { table: 59, list: 112 };
+
+type Filter = "all" | "active" | "queued" | "stopped";
+
+const FILTERS: { value: Filter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "active", label: "Active" },
+  { value: "queued", label: "Queued" },
+  { value: "stopped", label: "Stopped" },
+];
+
+const isActive = (t: Torrent) =>
+  t.state === "downloading" || t.state === "seeding";
+
+function matchesFilter(t: Torrent, filter: Filter): boolean {
+  if (filter === "all") return true;
+  return filter === "active" ? isActive(t) : t.state === filter;
+}
 
 const STATE_RANK: Record<Torrent["state"], number> = {
   downloading: 0,
@@ -72,12 +140,6 @@ const STATE_RANK: Record<Torrent["state"], number> = {
   queued: 2,
   stopped: 3,
 };
-
-function nextAnnounceMs(t: Torrent): number {
-  if (t.state !== "downloading" && t.state !== "seeding") return Infinity;
-  if (!t.last_announced_at || !t.announce_interval) return Infinity;
-  return t.last_announced_at + t.announce_interval * 1000;
-}
 
 function compareBy(a: Torrent, b: Torrent, key: SortKey): number {
   switch (key) {
@@ -126,43 +188,11 @@ function TorrentsPage() {
     limit: 200,
   });
   const data = page?.items;
-  const stats = useStats(activeId);
 
-  // Active preset (when filtering): drive scoped policy hints and pill colors.
-  const activePreset =
-    activeId === "all"
-      ? null
-      : ((presets ?? []).find((p) => p.id === activeId) ?? null);
-  const ratioTarget = activePreset?.policy.upload_ratio_target;
-  const pauseOnZL = activePreset?.policy.pause_torrent_with_zero_leechers;
-  const slotCap = activePreset?.policy.max_active_torrents;
-  const ratioLabel =
-    activeId === "all"
-      ? "across all presets"
-      : ratioTarget == null
-        ? null
-        : ratioTarget <= 0
-          ? "target off"
-          : `target ${ratioTarget}×`;
-  const pauseLabel =
-    activeId === "all"
-      ? null
-      : pauseOnZL == null
-        ? null
-        : pauseOnZL
-          ? "0L pause on"
-          : "0L pause off";
-  const downloading = (data ?? []).filter((t) => t.state === "downloading");
-  const totalLeft = downloading.reduce((sum, t) => sum + (t.left ?? 0), 0);
-  const downloadSub =
-    downloading.length === 0
-      ? null
-      : `${downloading.length} active · ${fmtBytes(totalLeft)} left`;
-  const presetById = useMemo(() => {
-    const m = new Map<string, Preset>();
-    for (const p of presets ?? []) m.set(p.id, p);
-    return m;
-  }, [presets]);
+  const presetById = useMemo(
+    () => new Map((presets ?? []).map((p) => [p.id, p])),
+    [presets],
+  );
   const totals = useMemo(() => {
     const t: Record<string, number> = { all: 0 };
     for (const p of presets ?? []) {
@@ -172,15 +202,33 @@ function TorrentsPage() {
     }
     return t;
   }, [presets]);
-  const [sort, setSort] = useState<{
-    key: SortKey;
-    dir: SortDir;
-    userSet: boolean;
-  }>({ key: "state", dir: "asc", userSet: false });
-  const torrents = useMemo(
-    () => sortTorrents(data ?? [], sort.key, sort.dir),
-    [data, sort],
-  );
+
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>({
+    key: "state",
+    dir: "asc",
+    userSet: false,
+  });
+  const matching = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const rows = (data ?? []).filter(
+      (t) =>
+        matchesFilter(t, filter) && (!q || t.name.toLowerCase().includes(q)),
+    );
+    return sortTorrents(rows, sort.key, sort.dir);
+  }, [data, filter, query, sort]);
+  const deferred = useDeferredValue(matching);
+  // Never a stale "no torrents" while the first rows are ready.
+  const torrents = deferred.length ? deferred : matching;
+  // Paint the first screenful, then build the rest in steps without blocking taps or animations.
+  const [built, setBuilt] = useState(ROW_STEP);
+  useEffect(() => {
+    if (built < torrents.length)
+      startTransition(() => setBuilt(built + ROW_STEP));
+  }, [built, torrents.length]);
+  const shown = torrents.slice(0, built);
+  const missing = torrents.length - shown.length;
   const onSort = (key: SortKey) => {
     setSort((s) =>
       s.key === key
@@ -189,689 +237,631 @@ function TorrentsPage() {
     );
   };
 
-  const now = useNow();
-  const open = (infoHash: string | undefined | null) => {
-    if (!infoHash) return;
-    navigate({ to: "/", search: { selected: infoHash } });
-  };
-  const close = () => navigate({ to: "/", search: {} });
+  // One layout at a time: building both doubles the work of opening this page.
+  const wide = useMediaQuery("(min-width: 48rem)");
+  const open = useCallback(
+    (infoHash: string | undefined | null) => {
+      if (!infoHash) return;
+      // The sheet opens over the list, so the list must not scroll.
+      navigate({
+        to: "/",
+        search: { selected: infoHash },
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
+  const close = () =>
+    navigate({ to: "/", search: {}, replace: true, resetScroll: false });
 
   return (
-    <div className="px-3 pb-12 pt-4 md:px-6 md:pt-6">
-      {/* ── Page header ── */}
-      <header className="mb-3 flex items-end justify-between gap-4 md:mb-5">
-        <div>
-          <div className="eyebrow mb-1.5">Operations · Torrents</div>
-          <h1 className="flex items-center gap-2.5 text-[22px] font-semibold leading-tight tracking-tight md:text-[28px]">
-            {activePreset ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-2.5 shrink-0 rounded-full"
-                  style={{ background: activePreset.color }}
-                />
-                <span>{activePreset.name}</span>
-              </>
-            ) : (
-              "Tracker pulse"
-            )}
-          </h1>
-        </div>
-        <AddTorrentDialog />
-      </header>
+    <>
+      {/* The highlighted nav item already names the page on screen. */}
+      <h1 className="sr-only">Torrents</h1>
+      <PresetChipStrip
+        totals={totals}
+        onCreate={() =>
+          navigate({ to: "/config", search: { new: "1" } as never })
+        }
+      />
 
-      {/* ── Preset chip strip ── */}
-      <div className="mb-4 md:mb-5">
-        <PresetChipStrip
-          totals={totals}
-          onCreate={() =>
-            navigate({ to: "/config", search: { new: "1" } as never })
-          }
-        />
-      </div>
+      <div className="mt-2 grid grid-cols-2 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.05fr)_minmax(0,1.15fr)]">
+        <SpeedCards presetId={activeId} />
+        <SlotsCard presetId={activeId} torrents={data ?? []} />
+        <HostCard />
 
-      {/* ── Hero summary ── */}
-      <section className="mb-3 grid grid-cols-2 gap-px overflow-hidden rounded-md border bg-border md:grid-cols-4">
-        <HeroStat
-          icon={<Activity className="size-3" strokeWidth={1.75} />}
-          label="Active"
-          value={stats.data ? `${stats.data.active_torrents}` : "—"}
-          valueSuffix={
-            slotCap != null
-              ? `/ ${slotCap}`
-              : stats.data
-                ? `/ ${stats.data.max_active_torrents}`
-                : undefined
-          }
-          sub={pauseLabel ?? undefined}
-        />
-        <HeroStat
-          icon={<Clock className="size-3" strokeWidth={1.75} />}
-          label="Waiting"
-          value={stats.data ? `${stats.data.waiting_torrents}` : "—"}
-          sub={
-            stats.data
-              ? `of ${stats.data.tracked_metainfo_torrents} total`
-              : undefined
-          }
-        />
-        <HeroStat
-          icon={<TrendingUp className="size-3" strokeWidth={1.75} />}
-          label="Aggregate up"
-          value={fmtSpeed(stats.data?.upload_speed)}
-          sub={ratioLabel ?? undefined}
-        />
-        <HeroStat
-          icon={<TrendingDown className="size-3" strokeWidth={1.75} />}
-          label="Aggregate down"
-          value={fmtSpeed(stats.data?.download_speed)}
-          sub={downloadSub ?? undefined}
-        />
-      </section>
-
-      <SystemStats />
-
-      {/* ── List ── */}
-      <section>
-        <header className="mb-2 flex items-center justify-between">
-          <span className="eyebrow-strong">Torrents</span>
-          <span className="num text-[11px] text-muted-foreground">
-            {isLoading
-              ? "—"
-              : `${torrents.length.toString().padStart(2, "0")} ROWS`}
-          </span>
-        </header>
-
-        {torrents.length === 0 && !isLoading ? (
-          <EmptyState />
-        ) : (
-          <>
-            {/* Mobile cards */}
-            <ul className="space-y-1.5 md:hidden">
-              {torrents.map((t) => (
-                <TorrentCard
-                  key={t.id}
-                  t={t}
-                  now={now}
-                  onOpen={open}
-                  preset={presetById.get(t.preset_id) ?? null}
-                  showPresetPill={activeId === "all"}
-                />
+        <Card bleed className="col-span-full gap-0 py-0">
+          <div className="flex flex-col gap-2 px-4 pt-1 pb-3 md:flex-row md:items-center md:py-3">
+            <ToggleGroup
+              type="single"
+              spacing={1}
+              value={filter}
+              onValueChange={(v) => v && setFilter(v as Filter)}
+              aria-label="Filter by status"
+              className="tab-slide relative bg-muted p-1 max-md:w-full"
+            >
+              {FILTERS.map((f) => (
+                <ToggleGroupItem
+                  key={f.value}
+                  value={f.value}
+                  className="max-md:flex-1 max-md:px-2"
+                >
+                  {f.label}
+                </ToggleGroupItem>
               ))}
-            </ul>
+            </ToggleGroup>
+            <div className="flex items-center gap-2 md:ml-auto md:w-72">
+              <InputGroup className="max-md:h-9">
+                <InputGroupAddon>
+                  <Search aria-hidden="true" />
+                </InputGroupAddon>
+                <InputGroupInput
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.currentTarget.value)}
+                  placeholder="Search"
+                  aria-label="Search torrents by name"
+                />
+              </InputGroup>
+              <NativeSelect
+                aria-label="Sort by"
+                value={sort.key}
+                onChange={(e) =>
+                  setSort((s) => ({
+                    key: e.target.value as SortKey,
+                    dir: s.dir,
+                    userSet: true,
+                  }))
+                }
+                className="w-30 shrink-0 md:hidden [&>select]:h-9"
+              >
+                {Object.entries(SORT_LABELS).map(([key, label]) => (
+                  <NativeSelectOption key={key} value={key}>
+                    {label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <Button
+                variant="secondary"
+                size="icon-sm"
+                className="md:hidden"
+                aria-label={
+                  sort.dir === "asc" ? "Sort descending" : "Sort ascending"
+                }
+                onClick={() => onSort(sort.key)}
+              >
+                {sort.dir === "asc" ? <ArrowUp /> : <ArrowDown />}
+              </Button>
+            </div>
+          </div>
 
-            {/* Desktop table */}
-            <div className="hidden overflow-hidden rounded-md border bg-card md:block">
-              <table className="w-full table-fixed text-[12.5px]">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <SortableTh sortKey="name" sort={sort} onSort={onSort}>
-                      Name
-                    </SortableTh>
-                    <SortableTh
-                      className="w-[104px] lg:w-[120px]"
+          {torrents.length === 0 ? (
+            <Empty className="rounded-none border-t border-solid py-16">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Files aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>
+                  {isLoading
+                    ? "Loading torrents…"
+                    : data?.length
+                      ? "No torrents match"
+                      : "No torrents yet"}
+                </EmptyTitle>
+                {!isLoading && (
+                  <EmptyDescription>
+                    {data?.length
+                      ? "Try another name or status."
+                      : "Add a .torrent file to start announcing."}
+                  </EmptyDescription>
+                )}
+              </EmptyHeader>
+            </Empty>
+          ) : wide ? (
+            <div className="border-t">
+              <Table className="table-fixed [&_td]:py-2 [&_th]:h-9">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <SortableHead sortKey="name" sort={sort} onSort={onSort} />
+                    <SortableHead
                       sortKey="state"
                       sort={sort}
                       onSort={onSort}
-                    >
-                      Status
-                    </SortableTh>
-                    <SortableTh
-                      className="w-[80px] lg:w-[88px]"
-                      align="right"
+                      className="w-38"
+                    />
+                    <SortableHead
                       sortKey="size"
                       sort={sort}
                       onSort={onSort}
-                    >
-                      Size
-                    </SortableTh>
-                    <SortableTh
-                      className="w-[60px] lg:w-[72px]"
-                      align="right"
+                      className="hidden w-24 text-right lg:table-cell"
+                    />
+                    <SortableHead
                       sortKey="ratio"
                       sort={sort}
                       onSort={onSort}
-                    >
-                      Ratio
-                    </SortableTh>
-                    <SortableTh
-                      className="w-[92px] lg:w-[96px]"
-                      align="right"
+                      className="w-20 text-right lg:w-24"
+                    />
+                    <SortableHead
                       sortKey="upload_speed"
                       sort={sort}
                       onSort={onSort}
-                    >
-                      ↑
-                    </SortableTh>
-                    <SortableTh
-                      className="w-[92px] lg:w-[96px]"
-                      align="right"
+                      className="w-26 text-right lg:w-28"
+                    />
+                    <SortableHead
                       sortKey="download_speed"
                       sort={sort}
                       onSort={onSort}
-                    >
-                      ↓
-                    </SortableTh>
-                    <SortableTh
-                      className="hidden w-[80px] lg:table-cell"
-                      align="right"
+                      className="w-26 text-right lg:w-28"
+                    />
+                    <SortableHead
                       sortKey="swarm"
                       sort={sort}
                       onSort={onSort}
-                    >
-                      S / L
-                    </SortableTh>
-                    <SortableTh
-                      className="hidden w-[80px] lg:table-cell"
-                      align="right"
+                      label="Seeds / peers"
+                      className="hidden w-32 text-right lg:table-cell"
+                    />
+                    <SortableHead
                       sortKey="next"
                       sort={sort}
                       onSort={onSort}
-                    >
-                      Next
-                    </SortableTh>
-                    <Th className="w-[40px] lg:w-[44px]" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {torrents.map((t) => (
+                      className="hidden w-36 text-right xl:table-cell"
+                    />
+                    <TableHead className="w-16">
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {shown.map((t) => (
                     <TorrentRow
                       key={t.id}
                       t={t}
-                      now={now}
                       onOpen={open}
-                      preset={presetById.get(t.preset_id) ?? null}
+                      presetName={presetById.get(t.preset_id)?.name}
+                      presetColor={presetById.get(t.preset_id)?.color}
                     />
                   ))}
-                </tbody>
-              </table>
+                  {missing > 0 && (
+                    <tr style={{ height: missing * ROW_PX.table }} />
+                  )}
+                </TableBody>
+              </Table>
             </div>
-          </>
-        )}
-      </section>
+          ) : (
+            <ul className="divide-y border-t">
+              {shown.map((t) => (
+                <TorrentItem
+                  key={t.id}
+                  t={t}
+                  onOpen={open}
+                  presetName={presetById.get(t.preset_id)?.name}
+                  presetColor={presetById.get(t.preset_id)?.color}
+                />
+              ))}
+              {missing > 0 && (
+                <li
+                  aria-hidden="true"
+                  style={{ height: missing * ROW_PX.list }}
+                />
+              )}
+            </ul>
+          )}
+          {page && page.total > page.items.length && (
+            <p className="border-t px-4 py-3 md:px-5 text-xs text-muted-foreground">
+              Showing the first {page.items.length} of {page.total} torrents.
+              Pick a preset to narrow the list.
+            </p>
+          )}
+        </Card>
+      </div>
 
       <TorrentDetailSheet infoHash={selected ?? null} onClose={close} />
-    </div>
+    </>
   );
 }
 
-/* ───────────────────────── HERO STAT ───────────────────────── */
+/* ───────────────────────── Summary cards ───────────────────────── */
 
-function ratioColorClass(
-  uploaded?: number | null,
-  size?: number | null,
-): string {
-  const u = uploaded ?? 0;
-  const s = size ?? 0;
-  if (s === 0 || u === 0) return "text-muted-foreground/60";
-  const r = u / s;
-  if (r < 0.01) return "text-muted-foreground/60";
-  if (r < 0.5) return "text-destructive/65";
-  if (r < 1) return "text-amber-500/75";
-  if (r < 2) return "text-success/75";
-  return "text-success/85";
-}
-
-function HeroStat({
-  icon,
-  label,
-  value,
-  valueSuffix,
-  sub,
+/** Each speed is one surface: the reading on top, its history running out along the bottom. */
+const SpeedCards = memo(function SpeedCards({
+  presetId,
 }: {
-  icon: React.ReactNode;
-  label: string;
-  value: string;
-  /** Smaller, muted text rendered immediately after the main value (e.g., "of 5"). */
-  valueSuffix?: string;
-  sub?: string;
+  presetId: string;
 }) {
-  return (
-    <div className="flex flex-col gap-1.5 bg-background p-3 md:gap-2 md:p-5">
-      <div className="flex items-center gap-1.5 text-muted-foreground">
-        {icon}
-        <span className="eyebrow">{label}</span>
-      </div>
-      <div className="num flex items-baseline gap-1.5 text-[18px] font-semibold leading-none tracking-tight md:text-[22px] lg:text-[28px]">
-        <span>{value}</span>
-        {valueSuffix && (
-          <span className="text-[11px] font-medium text-muted-foreground/70 md:text-[12px] lg:text-[15px]">
-            {valueSuffix}
-          </span>
+  const { data: stats, dataUpdatedAt } = useStats(presetId);
+  return (["upload_speed", "download_speed"] as const).map((key) => {
+    const up = key === "upload_speed";
+    const Icon = up ? ArrowUp : ArrowDown;
+    const label = up ? "Upload" : "Download";
+    const points = speedPoints(presetId, up ? "upload" : "download");
+    // Presets refresh less often than stats; the live reading closes the gap to now.
+    if (stats && dataUpdatedAt > (points.at(-1)?.at ?? 0)) {
+      points.push({ at: dataUpdatedAt, value: stats[key] });
+    }
+    const peak = Math.max(0, ...points.map((p) => p.value ?? 0));
+    const [value, unit] = (stats ? fmtSpeed(stats[key]) : "—").split(" ");
+    return (
+      <section
+        key={key}
+        className={cn(
+          "flex min-w-0 flex-col overflow-hidden rounded-3xl",
+          up ? "bg-tile text-tile-foreground" : "bg-signal/16",
         )}
-      </div>
-      {sub && (
-        <div className="font-mono text-[10px] uppercase tabular-nums tracking-wider text-muted-foreground/80 md:text-[10.5px]">
-          {sub}
-        </div>
-      )}
-    </div>
-  );
-}
+      >
+        <header className="flex flex-wrap items-center justify-between gap-x-3 px-4 pt-3">
+          <h2 className="flex items-center gap-1.5 text-sm font-medium">
+            <Icon
+              aria-hidden="true"
+              strokeWidth={2.5}
+              className={cn("size-4", !up && "text-signal")}
+            />
+            {label}
+          </h2>
+          <p
+            className={cn(
+              "text-xs tabular-nums",
+              up ? "opacity-75" : "text-muted-foreground",
+            )}
+          >
+            Peak {fmtSpeed(peak)}
+          </p>
+          <p className="mt-0.5 w-full text-3xl leading-none whitespace-nowrap tabular-nums">
+            {value}
+            {unit && <span className="ml-1 text-base opacity-70">{unit}</span>}
+          </p>
+        </header>
+        <SpeedChart
+          points={points}
+          label={`${label} speed`}
+          className={cn("flex-1", !up && "text-signal")}
+        />
+      </section>
+    );
+  });
+});
 
-/* ───────────────────────── SYSTEM STATS ───────────────────────── */
-
-function usedPercent(usage?: { used: number; total: number } | null): string {
-  return usage?.total
-    ? `${Math.round((usage.used / usage.total) * 100)}%`
-    : "—";
-}
-
-function SystemStats() {
-  const { data } = useSystemUsage();
-  const scope = (limited: boolean) => (limited ? "limit" : "host");
-  return (
-    <section className="mb-6 grid grid-cols-3 gap-px overflow-hidden rounded-md border bg-border">
-      <HeroStat
-        icon={<Cpu className="size-3" strokeWidth={1.75} />}
-        label="CPU"
-        value={data ? `${Math.round(data.cpu.percent)}%` : "—"}
-        sub={
-          data
-            ? `${Number(data.cpu.cores.toFixed(2))} cores · ${scope(data.cpu.limited)}`
-            : undefined
-        }
-      />
-      <HeroStat
-        icon={<MemoryStick className="size-3" strokeWidth={1.75} />}
-        label="Memory"
-        value={usedPercent(data?.memory)}
-        sub={
-          data
-            ? `${fmtBytes(data.memory.used)} / ${fmtBytes(data.memory.total)} · ${scope(data.memory.limited)}`
-            : undefined
-        }
-      />
-      <HeroStat
-        icon={<HardDrive className="size-3" strokeWidth={1.75} />}
-        label="Disk"
-        value={usedPercent(data?.disk)}
-        sub={
-          data?.disk
-            ? `${fmtBytes(data.disk.used)} / ${fmtBytes(data.disk.total)}`
-            : undefined
-        }
-      />
-    </section>
-  );
-}
-
-/* ───────────────────────── TABLE ───────────────────────── */
-
-function Th({
-  children,
-  align = "left",
-  className,
+function SlotsCard({
+  presetId,
+  torrents,
 }: {
-  children?: React.ReactNode;
-  align?: "left" | "right";
-  className?: string;
+  presetId: string;
+  torrents: Torrent[];
 }) {
+  const { data: stats } = useStats(presetId);
+  const slots = stats?.max_active_torrents ?? 0;
+  const active = stats?.active_torrents ?? 0;
+  const waiting = stats?.waiting_torrents ?? 0;
+  const downloading = torrents.filter((t) => t.state === "downloading").length;
+  const seeding = Math.max(0, active - downloading);
+  const rows = [
+    { label: "Seeding", count: seeding, dot: "bg-success" },
+    { label: "Downloading", count: downloading, dot: "bg-signal" },
+    {
+      label: "Queued",
+      count: waiting,
+      dot: "border-2 border-muted-foreground",
+    },
+    {
+      label: "Stopped",
+      count: (stats?.tracked_metainfo_torrents ?? 0) - active - waiting,
+      dot: "bg-muted-foreground/50",
+    },
+  ];
   return (
-    <th
-      className={cn(
-        "h-9 px-3 align-middle font-mono text-[10px] font-medium uppercase tracking-[0.14em]",
-        align === "right" && "text-right",
-        className,
-      )}
-    >
-      {children}
-    </th>
+    <Card className="col-span-2 flex-row items-center gap-4 px-4 py-3 md:col-span-1">
+      <SlotsGauge
+        seeding={seeding}
+        downloading={downloading}
+        slots={slots}
+        className="w-28 shrink-0 2xl:w-36"
+      />
+      <div className="min-w-0 flex-1">
+        <h2 className="font-medium">Active slots</h2>
+        <dl className="mt-1 text-xs leading-5">
+          {rows.map((r) => (
+            <div key={r.label} className="flex items-center gap-2">
+              <dt className="flex items-center gap-2 text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className={cn("size-2 rounded-full", r.dot)}
+                />
+                {r.label}
+              </dt>
+              <span
+                aria-hidden="true"
+                className="min-w-2 flex-1 border-t border-dashed border-input"
+              />
+              <dd className="text-sm leading-5 font-semibold">{r.count}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </Card>
   );
 }
 
-function SortableTh({
-  children,
-  align = "left",
-  className,
+const HostCard = memo(function HostCard() {
+  const { data } = useSystemUsage();
+  const usage = (u?: { used: number; total: number } | null) => {
+    if (!u?.total) return { value: null, detail: "Unavailable" };
+    const [used, unit] = fmtBytes(u.used).split(" ");
+    const total = fmtBytes(u.total);
+    // Name a shared unit once, so the line fits a phone column.
+    return {
+      value: u.used / u.total,
+      detail: `${used}${total.endsWith(` ${unit}`) ? "" : ` ${unit}`} / ${total}`,
+    };
+  };
+  const cores = data ? Number(data.cpu.cores.toFixed(2)) : 0;
+  const rows = data
+    ? [
+        {
+          label: "CPU",
+          value: data.cpu.percent / 100,
+          detail: `${cores} ${cores === 1 ? "core" : "cores"}`,
+        },
+        { label: "Memory", ...usage(data.memory) },
+        { label: "Disk", ...usage(data.disk) },
+      ]
+    : ["CPU", "Memory", "Disk"].map((label) => ({
+        label,
+        value: null,
+        detail: "",
+      }));
+  const limited = data?.cpu.limited || data?.memory.limited;
+  return (
+    <Card className="col-span-2 justify-between gap-2 px-4 py-3 md:col-span-1">
+      <h2 className="font-medium">{limited ? "Container" : "Host"}</h2>
+      <div className="grid flex-1 grid-cols-[1fr_1.25fr_1.2fr] content-between gap-x-3 gap-y-2 md:grid-cols-1">
+        {rows.map((r) => (
+          <div
+            key={r.label}
+            className="grid grid-cols-[1fr_auto] content-start items-center gap-x-1 gap-y-1.5 md:gap-x-2 md:grid-cols-[3.5rem_2.5rem_minmax(2rem,1fr)_6.75rem]"
+          >
+            <p className="text-xs text-muted-foreground">{r.label}</p>
+            <p className="leading-none font-semibold tabular-nums">
+              {r.value === null ? "—" : `${Math.round(r.value * 100)}%`}
+            </p>
+            <Progress
+              className="h-2 max-md:col-span-2"
+              value={(r.value ?? 0) * 100}
+              indicatorClassName={
+                (r.value ?? 0) > 0.9 ? "bg-destructive" : "bg-foreground"
+              }
+              aria-label={`${r.label} in use`}
+              aria-valuetext={r.detail}
+            />
+            <p className="text-xs whitespace-nowrap text-muted-foreground tabular-nums max-md:col-span-2 md:text-right">
+              {r.detail}
+            </p>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+});
+
+/* ───────────────────────── Torrent list ───────────────────────── */
+
+function SortableHead({
   sortKey,
   sort,
   onSort,
+  label = SORT_LABELS[sortKey],
+  className,
 }: {
-  children?: React.ReactNode;
-  align?: "left" | "right";
-  className?: string;
   sortKey: SortKey;
-  sort: { key: SortKey; dir: SortDir; userSet: boolean };
+  sort: Sort;
   onSort: (k: SortKey) => void;
+  label?: string;
+  className?: string;
 }) {
-  const showArrow = sort.key === sortKey && sort.userSet;
+  const sorted = sort.key === sortKey && sort.userSet;
+  const Arrow = sort.dir === "asc" ? ChevronUp : ChevronDown;
   return (
-    <th
-      className={cn(
-        "h-9 px-3 align-middle font-mono text-[10px] font-medium uppercase tracking-[0.14em]",
-        align === "right" && "text-right",
-        className,
-      )}
+    <TableHead
+      className={className}
+      aria-sort={
+        sorted ? (sort.dir === "asc" ? "ascending" : "descending") : undefined
+      }
     >
       <button
         type="button"
         onClick={() => onSort(sortKey)}
         className={cn(
-          "inline-flex items-center gap-1 transition-colors hover:text-foreground",
-          align === "right" && "flex-row-reverse",
+          "inline-flex items-center gap-1 rounded-sm transition-colors hover:text-foreground",
+          sorted && "text-foreground",
         )}
       >
-        <span>{children}</span>
-        {showArrow &&
-          (sort.dir === "asc" ? (
-            <ChevronUp className="size-3" strokeWidth={2.25} />
-          ) : (
-            <ChevronDown className="size-3" strokeWidth={2.25} />
-          ))}
+        {label}
+        {sorted && <Arrow className="size-3.5" aria-hidden="true" />}
       </button>
-    </th>
+    </TableHead>
   );
 }
 
-function Td({
-  children,
-  align = "left",
-  className,
-  nowrap,
-}: {
-  children?: React.ReactNode;
-  align?: "left" | "right";
-  className?: string;
-  nowrap?: boolean;
-}) {
-  return (
-    <td
-      className={cn(
-        "px-3 py-2.5 align-middle",
-        align === "right" && "text-right",
-        nowrap && "whitespace-nowrap",
-        className,
-      )}
-    >
-      {children}
-    </td>
-  );
-}
-
-function TorrentRow({
-  t,
-  now,
-  onOpen,
-  preset,
-}: {
+interface TorrentProps {
   t: Torrent;
-  now: number;
   onOpen: (h: string | null | undefined) => void;
-  preset: Preset | null;
-}) {
-  const isActive = t.state === "downloading" || t.state === "seeding";
-  const nextCountdown = (() => {
-    if (!isActive || !t.last_announced_at || !t.announce_interval) return "—";
-    return fmtCountdown(t.last_announced_at + t.announce_interval * 1000 - now);
-  })();
-  const countdownLive = nextCountdown !== "—";
-  const menu = useTorrentMenu(t);
-
-  const row = (
-    <tr
-      className="cursor-pointer border-b border-border/60 transition-colors last:border-b-0 hover:bg-accent/40 data-[state=open]:bg-accent/50"
-      onClick={() => onOpen(t.info_hash)}
-    >
-      <Td>
-        <div className="truncate font-medium leading-tight" title={t.name}>
-          {t.name}
-        </div>
-        <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-          {preset && (
-            <PresetPill
-              color={preset.color}
-              name={preset.name}
-              className="shrink-0"
-            />
-          )}
-          <span className="num truncate text-[11px] text-muted-foreground">
-            {shortHash(t.info_hash)}
-          </span>
-        </div>
-      </Td>
-      <Td nowrap>
-        <TorrentStatusBadge t={t} />
-      </Td>
-      <Td align="right" nowrap>
-        <span className="num text-foreground/80">{fmtBytes(t.size)}</span>
-      </Td>
-      <Td align="right" nowrap>
-        <span className={cn("num", ratioColorClass(t.uploaded, t.size))}>
-          {fmtRatio(t.uploaded, t.size)}
-        </span>
-      </Td>
-      <Td align="right" nowrap>
-        <span className="num text-foreground/80">
-          {fmtSpeed(t.upload_speed)}
-        </span>
-      </Td>
-      <Td align="right" nowrap>
-        <span className="num text-foreground/80">
-          {fmtSpeed(t.download_speed)}
-        </span>
-      </Td>
-      <Td align="right" nowrap className="hidden lg:table-cell">
-        <span className="num text-foreground/80">
-          {t.seeders ?? "—"} / {t.leechers ?? "—"}
-        </span>
-      </Td>
-      <Td align="right" nowrap className="hidden lg:table-cell">
-        <span
-          className={cn(
-            "num tabular-nums",
-            countdownLive ? "text-foreground/80" : "text-muted-foreground",
-          )}
-        >
-          {nextCountdown}
-        </span>
-      </Td>
-      <Td>
-        {/** biome-ignore lint/a11y/noStaticElementInteractions: action wrapper inside clickable row */}
-        <div
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
-        >
-          {menu && <TorrentActionsKebab menu={menu} />}
-        </div>
-      </Td>
-    </tr>
-  );
-
-  if (!menu) return row;
-  return (
-    <>
-      <TorrentRowContextMenu menu={menu}>{row}</TorrentRowContextMenu>
-      {menu.dialogs}
-    </>
-  );
+  // Not the preset itself: its totals change on every poll and would redraw each row.
+  presetName?: string;
+  presetColor?: string;
 }
 
-/* ───────────────────────── MOBILE CARD ───────────────────────── */
-
-function TorrentCard({
-  t,
-  now,
-  onOpen,
-  preset,
-  showPresetPill,
-}: {
-  t: Torrent;
-  now: number;
-  onOpen: (h: string | null | undefined) => void;
-  preset: Preset | null;
-  showPresetPill: boolean;
-}) {
-  const isActive = t.state === "downloading" || t.state === "seeding";
-  const isDownloading = t.state === "downloading";
-  const nextCountdown = (() => {
-    if (!isActive || !t.last_announced_at || !t.announce_interval) return "—";
-    return fmtCountdown(t.last_announced_at + t.announce_interval * 1000 - now);
-  })();
-  const upBps = t.upload_speed ?? 0;
-  const dnBps = t.download_speed ?? 0;
-  const pct = (() => {
-    if (!isDownloading) return null;
-    const size = t.size ?? 0;
-    if (size <= 0) return null;
-    const left = t.left ?? size;
-    return Math.max(0, Math.min(100, (100 * (size - left)) / size));
-  })();
-
+function DownloadBar({ t, className }: { t: Torrent; className?: string }) {
+  const progress = downloadProgress(t);
+  if (progress === null) return null;
+  const percent = `${Math.floor(progress * 100)}%`;
   return (
-    <li>
-      {/** biome-ignore lint/a11y/useSemanticElements: real <button> would nest the actions trigger; div role=button keeps HTML valid */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => onOpen(t.info_hash)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onOpen(t.info_hash);
-          }
-        }}
-        className="group block w-full cursor-pointer overflow-hidden rounded-md border bg-card text-left transition-colors hover:bg-accent/30 active:bg-accent/50 focus-visible:outline-2 focus-visible:outline-foreground/30"
-      >
-        {/* Hero — name + actions */}
-        <div className="flex items-start justify-between gap-2 px-3 pt-3">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[14px] font-semibold leading-tight">
-              {t.name}
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 num text-[10.5px]">
-              <TorrentStatusBadge t={t} />
-              {showPresetPill && preset && (
-                <>
-                  <Dot />
-                  <PresetPill color={preset.color} name={preset.name} />
-                </>
-              )}
-              <Dot />
-              <span className="inline-flex items-center gap-1 text-muted-foreground">
-                <HardDrive className="size-3" strokeWidth={1.75} />
-                <span className="text-foreground/80">{fmtBytes(t.size)}</span>
-              </span>
-              <Dot />
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 font-medium",
-                  ratioColorClass(t.uploaded, t.size),
-                )}
-              >
-                <Scale className="size-3" strokeWidth={1.75} />
-                <span>{fmtRatio(t.uploaded, t.size)}×</span>
-              </span>
-            </div>
-          </div>
-          {/** biome-ignore lint/a11y/noStaticElementInteractions: action wrapper inside clickable card */}
-          <div
-            className="-mr-1 -mt-0.5 shrink-0"
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            <TorrentActions t={t} />
-          </div>
-        </div>
-
-        {/* Progress bar — downloading only. */}
-        {pct != null && (
-          <div className="flex items-center gap-2 px-3 pt-2.5">
-            <div className="h-1 flex-1 overflow-hidden rounded-full bg-foreground/10">
-              <div
-                className="h-full rounded-full bg-signal transition-[width] duration-500 ease-out"
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-            <span className="num shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
-              {pct.toFixed(0)}%
-            </span>
-          </div>
-        )}
-
-        {/* Metric strip — 4 equal cells, hairline divider above. */}
-        <div className="mt-2.5 grid grid-cols-4 gap-x-2 border-t border-border/50 px-3 py-2 num text-[11px] text-muted-foreground">
-          <span
-            className={cn(
-              "inline-flex min-w-0 items-center gap-1.5",
-              upBps > 0 && "text-success",
-            )}
-          >
-            <TrendingUp
-              className={cn(
-                "size-3 shrink-0",
-                upBps > 0 ? "text-current" : "text-muted-foreground/70",
-              )}
-              strokeWidth={1.75}
-            />
-            <span className="truncate">{compactSpeed(upBps)}</span>
-          </span>
-          <span
-            className={cn(
-              "inline-flex min-w-0 items-center gap-1.5",
-              dnBps > 0 && "text-signal",
-            )}
-          >
-            <TrendingDown
-              className={cn(
-                "size-3 shrink-0",
-                dnBps > 0 ? "text-current" : "text-muted-foreground/70",
-              )}
-              strokeWidth={1.75}
-            />
-            <span className="truncate">{compactSpeed(dnBps)}</span>
-          </span>
-          <span className="inline-flex min-w-0 items-center gap-1.5 tabular-nums">
-            <Users
-              className="size-3 shrink-0 text-muted-foreground/70"
-              strokeWidth={1.75}
-            />
-            <span className="truncate">
-              {t.seeders ?? "—"}
-              <span className="text-muted-foreground/50">/</span>
-              {t.leechers ?? "—"}
-            </span>
-          </span>
-          <span className="inline-flex min-w-0 items-center gap-1.5 tabular-nums">
-            <Timer
-              className="size-3 shrink-0 text-muted-foreground/70"
-              strokeWidth={1.75}
-            />
-            <span className="truncate">{nextCountdown}</span>
-          </span>
-        </div>
-      </div>
-    </li>
-  );
-}
-
-function Dot() {
-  return (
-    <span aria-hidden="true" className="text-muted-foreground/40">
-      ·
+    <span className={cn("flex items-center gap-2 text-xs", className)}>
+      <Progress
+        className="h-2"
+        value={progress * 100}
+        indicatorClassName="bg-signal"
+        aria-label="Downloaded"
+        aria-valuetext={percent}
+      />
+      <span className="text-muted-foreground tabular-nums">{percent}</span>
     </span>
   );
 }
 
-/** Speed in KB/s with thousands separator. */
-function compactSpeed(bps: number): string {
-  if (!bps) return "0 KB/s";
-  return `${Math.round(bps / 1024).toLocaleString()} KB/s`;
-}
+const quiet = (bps?: number | null) => (bps ? "" : "text-muted-foreground");
 
-/* ───────────────────────── EMPTY ───────────────────────── */
+const TorrentRow = memo(function TorrentRow({
+  t,
+  onOpen,
+  presetName,
+  presetColor,
+}: TorrentProps) {
+  const { setDialog, dialog } = useTorrentDialog(t);
 
-function EmptyState() {
   return (
-    <div className="rounded-md border border-dashed bg-card/30 p-10 text-center">
-      <Inbox
-        className="mx-auto mb-3 size-8 text-muted-foreground/60"
-        strokeWidth={1.25}
-      />
-      <div className="text-[13px] font-medium">No torrents tracked</div>
-      <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-        add a `.torrent` file to spawn the announce loop
-      </p>
+    <>
+      <TorrentRowContextMenu t={t} onDialog={setDialog}>
+        <TableRow
+          className="cursor-pointer"
+          onClick={() => onOpen(t.info_hash)}
+        >
+          <TableCell>
+            <div className="flex min-w-0 items-center gap-3">
+              <TorrentStatusIcon t={t} />
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  title={t.name}
+                  className="block max-w-full truncate rounded-sm text-left font-semibold"
+                >
+                  {t.name}
+                </button>
+                <div className="mt-0.5 flex items-center gap-3">
+                  {presetName && presetColor && (
+                    <PresetPill color={presetColor} name={presetName} />
+                  )}
+                  <DownloadBar t={t} className="w-32" />
+                </div>
+              </div>
+            </div>
+          </TableCell>
+          <TableCell>
+            <TorrentStatusBadge t={t} />
+          </TableCell>
+          <TableCell className="hidden text-right tabular-nums lg:table-cell">
+            {fmtBytes(t.size)}
+          </TableCell>
+          <TableCell className="text-right font-medium tabular-nums">
+            <RatioBadge t={t} />
+          </TableCell>
+          <TableCell
+            className={cn("text-right tabular-nums", quiet(t.upload_speed))}
+          >
+            {fmtSpeed(t.upload_speed)}
+          </TableCell>
+          <TableCell
+            className={cn("text-right tabular-nums", quiet(t.download_speed))}
+          >
+            {fmtSpeed(t.download_speed)}
+          </TableCell>
+          <TableCell className="hidden text-right tabular-nums lg:table-cell">
+            {t.seeders ?? "—"} / {t.leechers ?? "—"}
+          </TableCell>
+          <TableCell className="hidden text-right tabular-nums xl:table-cell">
+            <NextAnnounce t={t} bar />
+          </TableCell>
+          <TableCell
+            className="text-right"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <TorrentActionsKebab t={t} onDialog={setDialog} />
+          </TableCell>
+        </TableRow>
+      </TorrentRowContextMenu>
+      {dialog}
+    </>
+  );
+});
+
+const TorrentItem = memo(function TorrentItem({
+  t,
+  onOpen,
+  presetName,
+  presetColor,
+}: TorrentProps) {
+  return (
+    <li className="relative flex items-start gap-3 px-4 py-3 [contain-intrinsic-size:auto_112px] [content-visibility:auto] active:bg-muted/60">
+      <TorrentStatusIcon t={t} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start gap-2">
+          {/* The overlay makes the whole row tappable without nesting the menu in a button. */}
+          <button
+            type="button"
+            onClick={() => onOpen(t.info_hash)}
+            className="min-w-0 flex-1 truncate text-left text-base font-semibold outline-none after:absolute after:inset-0 after:-outline-offset-2 after:outline-ring focus-visible:after:outline-2"
+          >
+            {t.name}
+          </button>
+          <div className="relative z-10 -my-1.5 -mr-2">
+            <TorrentActions t={t} />
+          </div>
+        </div>
+        <div className="mt-0.5 flex min-w-0 items-center gap-x-3 text-xs text-muted-foreground tabular-nums">
+          <span className="shrink-0">{describe(t).label}</span>
+          <span className="shrink-0">{fmtBytes(t.size)}</span>
+          {presetName && presetColor && (
+            <PresetPill
+              color={presetColor}
+              name={presetName}
+              className="min-w-0"
+            />
+          )}
+          <NextAnnounce
+            t={t}
+            className="ml-auto shrink-0 text-sm text-foreground"
+          />
+        </div>
+        <DownloadBar t={t} className="mt-1.5" />
+        <dl className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
+          <ItemStat label="Ratio">
+            <RatioBadge t={t} />
+          </ItemStat>
+          {!!t.upload_speed && (
+            <ItemStat
+              label={
+                <ArrowUp aria-label="Upload" className="size-4 text-success" />
+              }
+            >
+              {fmtSpeed(t.upload_speed)}
+            </ItemStat>
+          )}
+          {!!t.download_speed && (
+            <ItemStat
+              label={
+                <ArrowDown
+                  aria-label="Download"
+                  className="size-4 text-signal"
+                />
+              }
+            >
+              {fmtSpeed(t.download_speed)}
+            </ItemStat>
+          )}
+        </dl>
+      </div>
+    </li>
+  );
+});
+
+function ItemStat({
+  label,
+  children,
+}: {
+  label: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="font-medium">{children}</dd>
     </div>
   );
 }

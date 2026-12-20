@@ -10,13 +10,13 @@
 import { createFormHook } from "@tanstack/react-form";
 
 import {
-  CheckboxRow,
   ClientProfileField,
   ColorPickerField,
   InlineEditField,
   NullableNumberRow,
   NumberInput,
   NumberRow,
+  SwitchRow,
 } from "@/components/form-fields";
 import { fieldContext, formContext } from "@/lib/form-contexts";
 
@@ -25,7 +25,7 @@ export const { useAppForm, withFieldGroup, withForm } = createFormHook({
     NumberRow,
     NullableNumberRow,
     NumberInput,
-    CheckboxRow,
+    SwitchRow,
     InlineEditField,
     ColorPickerField,
     ClientProfileField,

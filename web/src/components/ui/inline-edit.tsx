@@ -29,7 +29,7 @@ export interface InlineEditProps {
   /** Override styling on the display button (idle state). */
   textClassName?: string;
   ariaLabel?: string;
-  /** Show the pencil affordance icon on hover. Default true. */
+  /** Show the pencil affordance icon. Default true. */
   showAffordance?: boolean;
 }
 
@@ -101,7 +101,7 @@ export function InlineEdit({
         spellCheck={false}
         aria-label={ariaLabel}
         className={cn(
-          "h-8 w-auto min-w-[8ch] max-w-full px-2 [field-sizing:content]",
+          "h-9 w-auto max-w-full min-w-[8ch] px-2 [field-sizing:content]",
           className,
           inputClassName,
         )}
@@ -126,20 +126,19 @@ export function InlineEdit({
       aria-label={ariaLabel}
       disabled={disabled}
       className={cn(
-        "group -mx-2 inline-flex h-8 max-w-full cursor-text items-center gap-1.5 rounded-md px-2 text-left transition-colors",
-        "hover:bg-foreground/[0.04] focus-visible:bg-foreground/[0.05] focus-visible:outline-1 focus-visible:outline-foreground/25",
-        empty && "text-muted-foreground/45",
+        "group inline-flex h-9 max-w-full cursor-text items-center gap-2 rounded-lg px-2 text-left transition-colors",
+        "hover:bg-accent",
+        empty && "text-muted-foreground",
         disabled && "cursor-not-allowed opacity-60",
         className,
         textClassName,
       )}
     >
-      <span className="whitespace-nowrap">{display}</span>
+      <span className="truncate">{display}</span>
       {showAffordance && !disabled && (
         <Pencil
           aria-hidden="true"
-          strokeWidth={1.75}
-          className="size-3 shrink-0 text-muted-foreground/55 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+          className="size-3.5 shrink-0 text-muted-foreground"
         />
       )}
     </button>

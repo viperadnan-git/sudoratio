@@ -4,7 +4,8 @@
 // shadcn `<Field>` markup. Used as `<form.AppField name="…"><Atom ... /></form.AppField>`,
 // or composed inside `withFieldGroup`/`withForm` render props.
 
-import { Checkbox } from "@/components/ui/checkbox";
+import { Check } from "lucide-react";
+
 import {
   Field,
   FieldDescription,
@@ -13,11 +14,13 @@ import {
 } from "@/components/ui/field";
 import { InlineEdit } from "@/components/ui/inline-edit";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
 import { useFieldContext } from "@/lib/form-contexts";
 import { isHexColor, PRESET_SWATCHES } from "@/lib/preset-colors";
 import { useProfiles } from "@/lib/queries";
@@ -30,6 +33,8 @@ function useInvalid(field: {
 }) {
   return field.state.meta.isTouched && !field.state.meta.isValid;
 }
+
+const ROW = "min-h-16 justify-between gap-4 px-4 md:px-5 py-3";
 
 /* ───────────────────────────── Number ────────────────────────────── */
 
@@ -49,28 +54,19 @@ export function NumberRow({
   min,
   max,
   step,
-  inputWidthCls = "w-20",
+  inputWidthCls = "w-24",
 }: NumRowProps) {
   const field = useFieldContext<number>();
   const isInvalid = useInvalid(field);
   const v = field.state.value;
   return (
-    <Field
-      orientation="horizontal"
-      data-invalid={isInvalid}
-      className="flex min-h-[3rem] items-center justify-between gap-3 px-3 py-2 md:px-4"
-    >
+    <Field orientation="horizontal" data-invalid={isInvalid} className={ROW}>
       <div className="min-w-0 flex-1">
-        <FieldLabel
-          htmlFor={field.name}
-          className="text-[12.5px] font-medium leading-tight"
-        >
+        <FieldLabel htmlFor={field.name} className="leading-snug">
           {label}
         </FieldLabel>
         {hint && (
-          <FieldDescription className="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/65">
-            {hint}
-          </FieldDescription>
+          <FieldDescription className="mt-0.5 text-xs">{hint}</FieldDescription>
         )}
         {isInvalid && (
           <FieldError errors={field.state.meta.errors} className="mt-0.5" />
@@ -84,10 +80,7 @@ export function NumberRow({
         max={max}
         step={step}
         aria-invalid={isInvalid}
-        className={cn(
-          "h-7 px-2 text-right font-mono text-[12.5px] tabular-nums",
-          inputWidthCls,
-        )}
+        className={cn("text-right", inputWidthCls)}
         value={Number.isFinite(v) ? v : ""}
         onBlur={field.handleBlur}
         onChange={(e) => {
@@ -107,29 +100,20 @@ export function NullableNumberRow({
   min,
   max,
   step,
-  placeholder = "auto",
+  placeholder = "Auto",
   inputWidthCls = "w-24",
 }: NumRowProps & { placeholder?: string }) {
   const field = useFieldContext<number | null>();
   const isInvalid = useInvalid(field);
   const v = field.state.value;
   return (
-    <Field
-      orientation="horizontal"
-      data-invalid={isInvalid}
-      className="flex min-h-[3rem] items-center justify-between gap-3 px-3 py-2 md:px-4"
-    >
+    <Field orientation="horizontal" data-invalid={isInvalid} className={ROW}>
       <div className="min-w-0 flex-1">
-        <FieldLabel
-          htmlFor={field.name}
-          className="text-[12.5px] font-medium leading-tight"
-        >
+        <FieldLabel htmlFor={field.name} className="leading-snug">
           {label}
         </FieldLabel>
         {hint && (
-          <FieldDescription className="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/65">
-            {hint}
-          </FieldDescription>
+          <FieldDescription className="mt-0.5 text-xs">{hint}</FieldDescription>
         )}
         {isInvalid && (
           <FieldError errors={field.state.meta.errors} className="mt-0.5" />
@@ -144,10 +128,7 @@ export function NullableNumberRow({
         step={step}
         placeholder={placeholder}
         aria-invalid={isInvalid}
-        className={cn(
-          "h-7 px-2 text-right font-mono text-[12.5px] tabular-nums",
-          inputWidthCls,
-        )}
+        className={cn("text-right", inputWidthCls)}
         value={v == null ? "" : v}
         onBlur={field.handleBlur}
         onChange={(e) => {
@@ -170,7 +151,9 @@ export function NumberInput({
   max,
   step,
   className,
+  ariaLabel,
 }: {
+  ariaLabel?: string;
   min?: number;
   max?: number;
   step?: string;
@@ -187,11 +170,9 @@ export function NumberInput({
       min={min}
       max={max}
       step={step}
+      aria-label={ariaLabel}
       aria-invalid={isInvalid}
-      className={cn(
-        "h-7 w-20 px-2 text-right font-mono text-[12.5px] tabular-nums",
-        className,
-      )}
+      className={cn("w-20 text-right", className)}
       value={Number.isFinite(v) ? v : ""}
       onBlur={field.handleBlur}
       onChange={(e) => {
@@ -205,28 +186,22 @@ export function NumberInput({
 
 /* ───────────────────────────── Boolean ───────────────────────────── */
 
-export function CheckboxRow({ label, hint }: { label: string; hint?: string }) {
+export function SwitchRow({ label, hint }: { label: string; hint?: string }) {
   const field = useFieldContext<boolean>();
   return (
-    <Field
-      orientation="horizontal"
-      className="flex items-center justify-between gap-3 px-3 py-2 md:px-4"
-    >
-      <FieldLabel
-        htmlFor={field.name}
-        className="min-w-0 flex-1 cursor-pointer text-[12.5px] font-medium leading-tight"
-      >
-        {label}
+    <Field orientation="horizontal" className={ROW}>
+      <div className="min-w-0 flex-1">
+        <FieldLabel htmlFor={field.name} className="leading-snug">
+          {label}
+        </FieldLabel>
         {hint && (
-          <span className="mt-0.5 block font-mono text-[10px] font-normal uppercase tracking-wider text-muted-foreground/65">
-            {hint}
-          </span>
+          <FieldDescription className="mt-0.5 text-xs">{hint}</FieldDescription>
         )}
-      </FieldLabel>
-      <Checkbox
+      </div>
+      <Switch
         id={field.name}
         checked={!!field.state.value}
-        onCheckedChange={(v) => field.handleChange(!!v)}
+        onCheckedChange={(v) => field.handleChange(v)}
       />
     </Field>
   );
@@ -281,13 +256,13 @@ export function ColorPickerField({ disabled }: { disabled?: boolean }) {
           disabled={disabled}
           aria-label="Change preset color"
           className={cn(
-            "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full ring-1 ring-foreground/15 transition-transform hover:scale-105 focus:outline-2 focus:outline-foreground/30",
+            "size-11 shrink-0 rounded-lg transition-transform hover:scale-105",
           )}
           style={{ background: value }}
         />
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={8} className="w-56 gap-2 p-2">
-        <div className="grid grid-cols-4 gap-1.5">
+      <PopoverContent align="start" sideOffset={8} className="w-60 gap-3">
+        <div className="grid grid-cols-4 justify-items-center gap-2">
           {PRESET_SWATCHES.map((sw) => {
             const active = value.toLowerCase() === sw.hex;
             return (
@@ -295,18 +270,14 @@ export function ColorPickerField({ disabled }: { disabled?: boolean }) {
                 key={sw.hex}
                 type="button"
                 aria-label={sw.label}
-                data-active={active}
+                aria-pressed={active}
                 onClick={() => field.handleChange(sw.hex)}
                 className={cn(
-                  "relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full ring-1 ring-foreground/10 transition-transform hover:scale-110 data-[active=true]:ring-2 data-[active=true]:ring-foreground/40",
+                  "relative inline-flex size-10 items-center justify-center rounded-lg transition-transform hover:scale-105",
                 )}
                 style={{ background: sw.hex }}
               >
-                {active && (
-                  <span className="text-[11px] font-bold text-white drop-shadow">
-                    ✓
-                  </span>
-                )}
+                {active && <Check className="size-5 text-white drop-shadow" />}
               </button>
             );
           })}
@@ -315,22 +286,19 @@ export function ColorPickerField({ disabled }: { disabled?: boolean }) {
             onChange={(v) => field.handleChange(v)}
           />
         </div>
-        <div className="border-t pt-2">
+        <div className="border-t pt-3">
           <FieldLabel
             htmlFor="preset-color-hex"
-            className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-muted-foreground/70"
+            className="mb-1.5 text-xs text-muted-foreground"
           >
-            Custom hex
+            Hex colour
           </FieldLabel>
           <Input
             id="preset-color-hex"
             value={value}
             onChange={(e) => field.handleChange(e.currentTarget.value)}
             placeholder="#7c3aed"
-            className={cn(
-              "h-7 font-mono text-[12px]",
-              !isHexColor(value) && "border-destructive/50",
-            )}
+            aria-invalid={!isHexColor(value)}
           />
         </div>
       </PopoverContent>
@@ -350,11 +318,10 @@ function NativeColorTile({
   const showPreviewFill = !inPalette && isHexColor(value);
   return (
     <label
-      data-active={showPreviewFill}
       title="Custom color"
       aria-label="Custom color (native picker)"
       className={cn(
-        "relative inline-flex size-9 cursor-pointer items-center justify-center overflow-hidden rounded-full ring-1 ring-foreground/15 transition-transform hover:scale-110 data-[active=true]:ring-2 data-[active=true]:ring-foreground/40",
+        "relative inline-flex size-10 items-center justify-center overflow-hidden rounded-lg transition-transform hover:scale-105",
       )}
       style={
         showPreviewFill
@@ -366,12 +333,9 @@ function NativeColorTile({
       }
     >
       {showPreviewFill ? (
-        <span className="text-[11px] font-bold text-white drop-shadow">✓</span>
+        <Check className="size-5 text-white drop-shadow" />
       ) : (
-        <span
-          aria-hidden="true"
-          className="size-5 rounded-full bg-background/80 ring-1 ring-foreground/20"
-        />
+        <span aria-hidden="true" className="size-4 rounded-full bg-popover" />
       )}
       <input
         type="color"
@@ -385,12 +349,6 @@ function NativeColorTile({
 }
 
 /* ───────────────────────── Client profile picker ──────────────────── */
-
-const SELECT_CLS = cn(
-  "h-7 rounded-md border border-input bg-transparent px-2 text-[12px] outline-none transition-colors",
-  "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
-  "disabled:cursor-not-allowed disabled:opacity-50",
-);
 
 export function ClientProfileField() {
   const field = useFieldContext<string | null>();
@@ -424,8 +382,8 @@ export function ClientProfileField() {
 
   const defaultActive = list.find((p) => p.active);
   const defaultLabel = defaultActive
-    ? `Default (${defaultActive.id})`
-    : "Default";
+    ? `Active client (${defaultActive.client} ${defaultActive.version})`
+    : "Active client";
 
   const onClientChange = (client: string) => {
     if (!client) {
@@ -437,21 +395,19 @@ export function ClientProfileField() {
   };
 
   return (
-    <div className="flex min-h-[3rem] flex-col items-stretch gap-2 px-3 py-2 md:flex-row md:items-center md:justify-between md:px-4">
+    <div className="flex flex-col gap-3 px-4 md:px-5 py-4 md:flex-row md:items-center md:justify-between">
       <div className="min-w-0 flex-1">
-        <div className="text-[12.5px] font-medium leading-tight">
-          Client profile
-        </div>
-        <div className="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/65">
-          peer_id + key + headers used on announce
-        </div>
+        <div className="font-medium">Client</div>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Sets the peer ID, key and headers sent to trackers
+        </p>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <select
+      <div className="flex min-w-0 gap-2">
+        <NativeSelect
           value={value === null ? "" : selectedClient}
           onChange={(e) => onClientChange(e.currentTarget.value)}
-          className={cn(SELECT_CLS, "max-w-[10rem]")}
-          aria-label="Client family"
+          className="flex-1 md:w-56 md:flex-none"
+          aria-label="Client"
         >
           <option value="">{defaultLabel}</option>
           {clientNames.map((client) => (
@@ -459,21 +415,21 @@ export function ClientProfileField() {
               {client}
             </option>
           ))}
-        </select>
-        <select
-          value={value ?? ""}
-          onChange={(e) => field.handleChange(e.currentTarget.value)}
-          disabled={!selectedClient}
-          className={cn(SELECT_CLS, "max-w-[8rem] tabular-nums")}
-          aria-label="Variant"
-        >
-          {!selectedClient && <option value="">—</option>}
-          {variantsForSelected.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.version || p.id}
-            </option>
-          ))}
-        </select>
+        </NativeSelect>
+        {selectedClient && (
+          <NativeSelect
+            value={value ?? ""}
+            onChange={(e) => field.handleChange(e.currentTarget.value)}
+            className="w-28"
+            aria-label="Version"
+          >
+            {variantsForSelected.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.version || p.id}
+              </option>
+            ))}
+          </NativeSelect>
+        )}
       </div>
     </div>
   );

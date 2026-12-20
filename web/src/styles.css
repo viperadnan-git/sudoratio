@@ -1,54 +1,50 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+@import "@fontsource-variable/urbanist";
 @import "@fontsource-variable/jetbrains-mono";
 
 @custom-variant dark (&:is(.dark *));
 
-* {
-	box-sizing: border-box;
-}
-
-html,
-body,
-#app {
-	min-height: 100%;
-}
-
-body {
-	margin: 0;
-	font-feature-settings:
-		"ss01" on,
-		"ss02" on,
-		"cv11" on;
-	-webkit-font-smoothing: antialiased;
-	-moz-osx-font-smoothing: grayscale;
-	text-rendering: optimizeLegibility;
-}
-
 @theme inline {
-	/* Sans = Geist (body prose). Mono = JetBrains Mono (every datum). */
-	--font-sans: "Geist Variable", "ui-sans-serif", "system-ui", sans-serif;
+	/* Urbanist for everything people read; mono only for hashes, URLs and source. */
+	--font-sans: "Urbanist Variable", "ui-sans-serif", "system-ui", sans-serif;
 	--font-mono:
 		"JetBrains Mono Variable", "ui-monospace", "SFMono-Regular", "Menlo",
 		monospace;
-	--font-heading: var(--font-mono);
+	--font-heading: var(--font-sans);
 
-	/* Surface tokens */
-	--color-sidebar-ring: var(--sidebar-ring);
-	--color-sidebar-border: var(--sidebar-border);
-	--color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-	--color-sidebar-accent: var(--sidebar-accent);
-	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-	--color-sidebar-primary: var(--sidebar-primary);
-	--color-sidebar-foreground: var(--sidebar-foreground);
-	--color-sidebar: var(--sidebar);
-	--color-chart-5: var(--chart-5);
-	--color-chart-4: var(--chart-4);
-	--color-chart-3: var(--chart-3);
-	--color-chart-2: var(--chart-2);
-	--color-chart-1: var(--chart-1);
+	/* Urbanist draws light, so every step sits one weight up. */
+	--font-weight-normal: 500;
+	--font-weight-medium: 600;
+	--font-weight-semibold: 700;
+
+	/* Urbanist has a small x-height: each step is a little larger than Tailwind's. */
+	--text-xs: 0.8125rem;
+	--text-xs--line-height: 1.4;
+	--text-sm: 0.9375rem;
+	--text-sm--line-height: 1.45;
+	--text-base: 1.0625rem;
+	--text-base--line-height: 1.45;
+	--text-lg: 1.25rem;
+	--text-lg--line-height: 1.35;
+	--text-xl: 1.5rem;
+	--text-xl--line-height: 1.3;
+	--text-2xl: 1.75rem;
+	--text-2xl--line-height: 1.2;
+	--text-3xl: 2.125rem;
+	--text-3xl--line-height: 1.15;
+	--text-4xl: 2.625rem;
+	--text-4xl--line-height: 1.1;
+	--text-5xl: 3.25rem;
+	--text-5xl--line-height: 1;
+	--text-6xl: 4rem;
+	--text-6xl--line-height: 1;
+
+	/* Enter on out, sheets on drawer. Exits use the same curve, shorter. */
+	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+	--ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
 	--color-ring: var(--ring);
 	--color-input: var(--input);
 	--color-border: var(--border);
@@ -68,114 +64,144 @@ body {
 	--color-foreground: var(--foreground);
 	--color-background: var(--background);
 
-	/* Semantic accents — used sparingly */
-	--color-signal: var(--signal);
+	/* Colour is data: success = upload / seeding, signal = download. */
 	--color-success: var(--success);
+	--color-signal: var(--signal);
 	--color-warn: var(--warn);
+	--color-tile: var(--tile);
+	--color-tile-foreground: var(--tile-foreground);
 
-	/* Hairline radii — operations console, not consumer-app */
-	--radius: 0.375rem;
-	--radius-sm: 0.25rem;
-	--radius-md: 0.375rem;
-	--radius-lg: 0.5rem;
-	--radius-xl: 0.625rem;
-	--radius-2xl: 0.875rem;
+	/* Panels 24, nested surfaces 16, controls 12 (buttons and chips are pills). */
+	--radius: 0.75rem;
+	--radius-sm: 0.375rem;
+	--radius-md: 0.5rem;
+	--radius-lg: 0.75rem;
+	--radius-xl: 1rem;
+	--radius-2xl: 1.25rem;
+	--radius-3xl: 1.5rem;
 }
 
-/* ───────────────────────── light: warm cream ───────────────────────── */
+/* success/signal are validated for colour-blind separation on --card in both themes. */
 :root {
-	--background: oklch(0.985 0.005 90); /* warm cream, not pure white */
-	--foreground: oklch(0.18 0 0);
-	--card: oklch(1 0 0);
-	--card-foreground: oklch(0.18 0 0);
-	--popover: oklch(1 0 0);
-	--popover-foreground: oklch(0.18 0 0);
-	--primary: oklch(0.21 0 0);
-	--primary-foreground: oklch(0.985 0 0);
-	--secondary: oklch(0.95 0.005 90);
-	--secondary-foreground: oklch(0.21 0 0);
-	--muted: oklch(0.95 0.005 90);
-	--muted-foreground: oklch(0.48 0 0);
-	--accent: oklch(0.93 0.005 90);
-	--accent-foreground: oklch(0.21 0 0);
-	--destructive: oklch(0.55 0.18 25);
-	--border: oklch(0.88 0 0);
-	--input: oklch(0.91 0 0);
-	--ring: oklch(0.7 0 0);
-	/* Single signal accent — used sparingly for "live" / active */
-	--signal: oklch(0.6 0.18 255);
-	--success: oklch(0.6 0.14 150);
-	--warn: oklch(0.7 0.15 75);
-	--chart-1: oklch(0.7 0 0);
-	--chart-2: oklch(0.55 0 0);
-	--chart-3: oklch(0.4 0 0);
-	--chart-4: oklch(0.3 0 0);
-	--chart-5: oklch(0.2 0 0);
-	--sidebar: oklch(0.985 0.005 90);
-	--sidebar-foreground: oklch(0.18 0 0);
-	--sidebar-primary: oklch(0.21 0 0);
-	--sidebar-primary-foreground: oklch(0.985 0 0);
-	--sidebar-accent: oklch(0.93 0.005 90);
-	--sidebar-accent-foreground: oklch(0.21 0 0);
-	--sidebar-border: oklch(0.88 0 0);
-	--sidebar-ring: oklch(0.7 0 0);
+	--background: #e7e7ec;
+	--foreground: #0c0c0e;
+	--tile: #b4ee4f;
+	--tile-foreground: #0d1404;
+	--card: #ffffff;
+	--card-foreground: #0c0c0e;
+	--popover: #ffffff;
+	--popover-foreground: #0c0c0e;
+	--primary: #0c0c0e;
+	--primary-foreground: #ffffff;
+	--secondary: #f0f0f3;
+	--secondary-foreground: #0c0c0e;
+	--muted: #f0f0f3;
+	--muted-foreground: #5d5d66;
+	--accent: #e6e6eb;
+	--accent-foreground: #0c0c0e;
+	--destructive: #c9320f;
+	--border: rgb(12 12 14 / 0.09);
+	--input: rgb(12 12 14 / 0.14);
+	--ring: var(--signal);
+	--signal: #6a54e0;
+	--success: #4a850d;
+	--warn: #a85a00;
+	--panel-top: #ffffff;
+	--panel-bottom: #fdfdfe;
+	--raised-top: #ffffff;
+	--raised-bottom: #f1f1f5;
+	--edge-lit: rgb(12 12 14 / 0.1);
+	--edge: rgb(12 12 14 / 0.07);
+	--raised-edge: rgb(12 12 14 / 0.12);
+	--raised-shadow: 0 1px 2px rgb(12 12 14 / 0.06);
+	color-scheme: light;
 }
 
-/* ───────────────────────── dark: deep ink ──────────────────────────── */
 .dark {
-	--background: oklch(0.135 0 0); /* near-black, not pure */
-	--foreground: oklch(0.94 0.005 95); /* warm off-white */
-	--card: oklch(0.165 0 0);
-	--card-foreground: oklch(0.94 0.005 95);
-	--popover: oklch(0.165 0 0);
-	--popover-foreground: oklch(0.94 0.005 95);
-	--primary: oklch(0.94 0.005 95);
-	--primary-foreground: oklch(0.135 0 0);
-	--secondary: oklch(0.21 0 0);
-	--secondary-foreground: oklch(0.94 0 0);
-	--muted: oklch(0.2 0 0);
-	--muted-foreground: oklch(0.62 0 0);
-	--accent: oklch(0.22 0 0);
-	--accent-foreground: oklch(0.94 0 0);
-	--destructive: oklch(0.66 0.19 22);
-	--border: oklch(1 0 0 / 0.08);
-	--input: oklch(1 0 0 / 0.12);
-	--ring: oklch(0.7 0.04 200);
-	--signal: oklch(0.78 0.18 255); /* blue live indicator */
-	--success: oklch(0.7 0.16 150);
-	--warn: oklch(0.78 0.16 75);
-	--chart-1: oklch(0.85 0 0);
-	--chart-2: oklch(0.65 0 0);
-	--chart-3: oklch(0.5 0 0);
-	--chart-4: oklch(0.4 0 0);
-	--chart-5: oklch(0.3 0 0);
-	--sidebar: oklch(0.135 0 0);
-	--sidebar-foreground: oklch(0.94 0 0);
-	--sidebar-primary: oklch(0.94 0.005 95);
-	--sidebar-primary-foreground: oklch(0.135 0 0);
-	--sidebar-accent: oklch(0.21 0 0);
-	--sidebar-accent-foreground: oklch(0.94 0 0);
-	--sidebar-border: oklch(1 0 0 / 0.08);
-	--sidebar-ring: oklch(0.7 0.04 200);
+	--background: #000000;
+	--foreground: #f7f7f5;
+	--tile: #b4ee4f;
+	--tile-foreground: #0d1404;
+	--card: #131313;
+	--card-foreground: #f7f7f5;
+	--popover: #191919;
+	--popover-foreground: #f7f7f5;
+	--primary: #ffffff;
+	--primary-foreground: #000000;
+	--secondary: #262626;
+	--secondary-foreground: #f7f7f5;
+	--muted: #1f1f1f;
+	--muted-foreground: #a0a09d;
+	--accent: #2e2e2e;
+	--accent-foreground: #f7f7f5;
+	--destructive: #ff6a4d;
+	--border: rgb(255 255 255 / 0.08);
+	--input: rgb(255 255 255 / 0.14);
+	--ring: var(--signal);
+	--signal: #9b7dff;
+	--success: #a6e544;
+	--warn: #f5b32e;
+	--panel-top: #191919;
+	--panel-bottom: #101010;
+	--raised-top: #2c2c2c;
+	--raised-bottom: #191919;
+	--edge-lit: rgb(255 255 255 / 0.14);
+	--edge: rgb(255 255 255 / 0.07);
+	--raised-edge: rgb(255 255 255 / 0.16);
+	--raised-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
+	color-scheme: dark;
 }
 
-/* ─────────────────────────── base layer ────────────────────────────── */
 @layer base {
 	* {
-		@apply border-border outline-ring/50;
-	}
-	body {
-		@apply bg-background text-foreground font-sans;
+		@apply border-border outline-ring;
 	}
 	html {
-		font-variant-numeric: tabular-nums;
+		/* Pages shorter than the screen keep the scrollbar's space, so nothing moves sideways. */
+		scrollbar-gutter: stable;
+		touch-action: manipulation;
+		-webkit-tap-highlight-color: transparent;
+	}
+	/* The only focus ring. Rows that fill a clipped box pull it in with -outline-offset-2. */
+	:focus-visible,
+	label:has(> input[type="color"]:focus-visible),
+	[data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
+		outline: 2px solid var(--ring);
+		outline-offset: 2px;
+	}
+	input:focus-visible,
+	textarea:focus-visible,
+	[data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
+		outline-offset: -1px;
+	}
+	[data-slot="input-group-control"]:focus-visible,
+	main:focus-visible {
+		outline: none;
+	}
+	/* Dialogs would otherwise make up for a scrollbar whose space is already kept. */
+	@supports (scrollbar-gutter: stable) {
+		html body[data-scroll-locked] {
+			margin-right: 0 !important;
+		}
+	}
+	h1,
+	h2,
+	h3 {
+		text-wrap: balance;
+	}
+	body {
+		@apply bg-background font-sans font-medium text-foreground;
+		-webkit-font-smoothing: antialiased;
+		-moz-osx-font-smoothing: grayscale;
+	}
+	code,
+	pre,
+	textarea {
+		@apply font-normal;
 	}
 	button,
 	[role="button"],
 	[role="switch"],
-	[role="checkbox"],
-	[role="radio"],
-	[role="tab"],
 	label,
 	a,
 	select {
@@ -187,129 +213,7 @@ body {
 	}
 	::selection {
 		background: color-mix(in oklch, var(--signal) 35%, transparent);
-		color: var(--foreground);
 	}
-}
-
-/* ──────────────────────── operations utilities ─────────────────────── */
-@layer utilities {
-	/* Section eyebrow / data label */
-	.eyebrow {
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-weight: 500;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: var(--muted-foreground);
-	}
-	.eyebrow-strong {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: var(--foreground);
-	}
-
-	/* Numerals */
-	.num {
-		font-family: var(--font-mono);
-		font-variant-numeric: tabular-nums;
-		font-feature-settings: "ss01" on;
-	}
-
-	/* Mono brand mark */
-	.brand {
-		font-family: var(--font-mono);
-		font-weight: 700;
-		letter-spacing: -0.02em;
-	}
-
-	/* Live pulse — inherits its colour from the parent (currentColor),
-	   so a status-coloured wrapper dictates the dot. */
-	.dot-live,
-	.dot-static {
-		position: relative;
-		display: inline-block;
-		width: 6px;
-		height: 6px;
-		border-radius: 9999px;
-		background: currentColor;
-		flex-shrink: 0;
-	}
-	.dot-live {
-		animation: pulse-live 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-	}
-	@keyframes pulse-live {
-		0%,
-		100% {
-			box-shadow: 0 0 0 0 color-mix(in oklch, currentColor 0%, transparent);
-		}
-		50% {
-			box-shadow: 0 0 0 4px color-mix(in oklch, currentColor 35%, transparent);
-		}
-	}
-
-	/* Hairline rule used between groups */
-	.hairline {
-		height: 1px;
-		background: var(--border);
-	}
-
-	/* Terminal panel — used by announces feed */
-	.terminal {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		line-height: 1.55;
-		background-image: repeating-linear-gradient(
-			180deg,
-			transparent 0 31px,
-			color-mix(in oklch, var(--border) 60%, transparent) 31px 32px
-		);
-		background-color: color-mix(in oklch, var(--card) 92%, transparent);
-	}
-
-	/* Crosshatch grid used behind login */
-	.bg-grid {
-		background-image:
-			linear-gradient(
-				to right,
-				color-mix(in oklch, var(--border) 60%, transparent) 1px,
-				transparent 1px
-			),
-			linear-gradient(
-				to bottom,
-				color-mix(in oklch, var(--border) 60%, transparent) 1px,
-				transparent 1px
-			);
-		background-size: 32px 32px;
-	}
-
-	/* Reusable signal text colour */
-	.text-signal {
-		color: var(--signal);
-	}
-	.bg-signal {
-		background: var(--signal);
-	}
-	.text-success {
-		color: var(--success);
-	}
-	.text-warn {
-		color: var(--warn);
-	}
-
-	/* Truncate-with-fade for long mono URLs */
-	.fade-x {
-		mask-image: linear-gradient(
-			to right,
-			black 0,
-			black calc(100% - 24px),
-			transparent 100%
-		);
-	}
-
-	/* Strip the up/down spinner arrows from <input type="number"> globally. */
 	input[type="number"]::-webkit-inner-spin-button,
 	input[type="number"]::-webkit-outer-spin-button {
 		-webkit-appearance: none;
@@ -318,5 +222,93 @@ body {
 	input[type="number"] {
 		-moz-appearance: textfield;
 		appearance: textfield;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		::before,
+		::after {
+			animation-duration: 0.01ms !important;
+			animation-iteration-count: 1 !important;
+			transition-duration: 0.01ms !important;
+			scroll-behavior: auto !important;
+		}
+	}
+}
+
+/*
+ * One highlight that slides to the selected tab, on a positioned list. Restyle it with before:*.
+ * Without anchor support each tab keeps its own.
+ */
+@utility tab-slide {
+	@supports (anchor-scope: --tab) {
+		isolation: isolate;
+		anchor-scope: --tab;
+
+		& a[aria-current="page"],
+		& button[data-state="on"] {
+			anchor-name: --tab;
+			background: transparent;
+			box-shadow: none;
+		}
+
+		&::before {
+			content: "";
+			position: absolute;
+			z-index: -1;
+			position-anchor: --tab;
+			inset: anchor(top) anchor(right) anchor(bottom) anchor(left);
+			border-radius: 9999px;
+			background-color: var(--primary);
+			transition: inset 280ms var(--ease-out);
+
+			@media (prefers-reduced-motion: reduce) {
+				transition: none;
+			}
+		}
+	}
+}
+
+/* A panel lit from its top-left corner: gradient fill inside a gradient hairline. */
+@utility panel {
+	border: 1px solid transparent;
+	background:
+		linear-gradient(to bottom, var(--panel-top), var(--panel-bottom))
+			padding-box,
+		linear-gradient(155deg, var(--edge-lit), var(--edge) 32%) border-box;
+}
+
+/* A control that stands on a panel. */
+@utility raised {
+	border: 1px solid transparent;
+	background:
+		linear-gradient(to bottom, var(--raised-top), var(--raised-bottom))
+			padding-box,
+		linear-gradient(to bottom, var(--raised-edge), var(--edge) 60%) border-box;
+	box-shadow: var(--raised-shadow);
+}
+
+/* Cuts a bar into fine ticks. */
+@utility ticks {
+	mask-image: repeating-linear-gradient(
+		to right,
+		#000 0 3px,
+		transparent 3px 5px
+	);
+}
+
+/* Unused capacity: empty slots, remaining pieces, free memory. */
+@utility hatch {
+	background-color: color-mix(in oklch, var(--foreground) 5%, transparent);
+	background-image: repeating-linear-gradient(
+		135deg,
+		color-mix(in oklch, var(--foreground) 22%, transparent) 0 1px,
+		transparent 1px 4px
+	);
+}
+
+@utility no-scrollbar {
+	scrollbar-width: none;
+	&::-webkit-scrollbar {
+		display: none;
 	}
 }

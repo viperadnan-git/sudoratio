@@ -1069,22 +1069,24 @@ impl Engine {
         offset: usize,
         limit: usize,
     ) -> (Vec<Torrent>, usize) {
-        let mut all: Vec<Torrent> = self
+        // Sort keys first: only the requested page pays for a full snapshot.
+        let mut all: Vec<(u32, TorrentId)> = self
             .torrents
             .iter()
             .filter(|r| match preset_id {
                 Some(id) => r.value().preset_id() == id,
                 None => true,
             })
-            .map(|r| self.torrent_snapshot(*r.key(), r.value()))
+            .map(|r| (r.value().queue_position(), *r.key()))
             .collect();
-        all.sort_by(|a, b| {
-            a.queue_position
-                .cmp(&b.queue_position)
-                .then(a.id.cmp(&b.id))
-        });
+        all.sort_unstable();
         let total = all.len();
-        let items: Vec<Torrent> = all.into_iter().skip(offset).take(limit).collect();
+        let items = all
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .filter_map(|(_, id)| self.export_torrent(id))
+            .collect();
         (items, total)
     }
 

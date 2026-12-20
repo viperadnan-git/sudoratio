@@ -1,8 +1,11 @@
-import { TanStackDevtools } from "@tanstack/react-devtools";
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, Outlet } from "@tanstack/react-router";
-import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
-import TanStackQueryDevtools from "../integrations/tanstack-query/devtools";
+import { lazy, Suspense } from "react";
+
+// Dynamic, so production builds leave its code and fonts out.
+const Devtools = import.meta.env.DEV
+  ? lazy(() => import("@/components/devtools"))
+  : null;
 
 interface MyRouterContext {
   queryClient: QueryClient;
@@ -16,17 +19,10 @@ function RootLayout() {
   return (
     <>
       <Outlet />
-      {import.meta.env.DEV && (
-        <TanStackDevtools
-          config={{ position: "bottom-right" }}
-          plugins={[
-            {
-              name: "Tanstack Router",
-              render: <TanStackRouterDevtoolsPanel />,
-            },
-            TanStackQueryDevtools,
-          ]}
-        />
+      {Devtools && (
+        <Suspense>
+          <Devtools />
+        </Suspense>
       )}
     </>
   );

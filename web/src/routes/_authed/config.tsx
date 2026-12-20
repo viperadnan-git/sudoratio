@@ -1,35 +1,35 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Cloud,
-  Cog,
-  Copy,
-  Loader2,
-  RotateCcw,
-  Save,
-  Sparkles,
-  Trash2,
-  Wifi,
-  X,
-  XCircle,
-} from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Check, Cog, Copy, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import type { DiffListItem } from "@/components/diff-list";
-import { NewChip, PresetChip } from "@/components/preset-chip";
+import { PageHeader } from "@/components/page-header";
+import { ChipStrip, NewChip, PresetChip } from "@/components/preset-chip";
 import { PresetDeleteDialog } from "@/components/preset-delete-dialog";
 import { PresetPolicyFields } from "@/components/preset-policy-fields";
+import { SaveBar } from "@/components/save-bar";
 import { SaveConfirmDialog } from "@/components/save-confirm-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardRows,
+  CardTitle,
+} from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
 import { useAppForm } from "@/lib/form-hook";
 import { PRESET_SWATCHES } from "@/lib/preset-colors";
 import {
+  configQuery,
   fetchConfigDefaults,
   fetchPresetDefaults,
+  presetsQuery,
   useCheckConnectivity,
   useConfig,
   useCreatePreset,
@@ -47,7 +47,6 @@ import {
   presetFormSchema,
 } from "@/lib/schemas";
 import type { ConnectivityFamily, Preset } from "@/lib/types";
-import { cn } from "@/lib/utils";
 
 const searchSchema = z.object({
   preset: z.string().optional().catch(undefined),
@@ -57,6 +56,12 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/_authed/config")({
   validateSearch: searchSchema,
+  // Forms open at full height instead of growing out of a "Loading" line.
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(configQuery),
+      queryClient.ensureQueryData(presetsQuery),
+    ]).catch(() => {}),
   component: ConfigPage,
 });
 
@@ -99,88 +104,137 @@ function ConfigPage() {
     });
   };
 
-  return (
-    <div className="px-3 pb-12 pt-4 md:px-6 md:pt-6">
-      <header className="mb-4 flex flex-col items-start gap-2 md:mb-6 md:flex-row md:items-end md:justify-between md:gap-4">
-        <div>
-          <div className="eyebrow mb-1.5">Operations · Config</div>
-          <h1 className="text-[22px] font-semibold leading-tight tracking-tight md:text-[28px]">
-            Engine & presets
-          </h1>
-          <p className="mt-1.5 max-w-md font-mono text-[11.5px] text-muted-foreground">
-            changes apply live · per-tracker policy lives in presets
-          </p>
-        </div>
-      </header>
+  const sections = [
+    {
+      key: "engine",
+      label: "Engine",
+      active: tab.kind === "engine",
+      onSelect: () => setTab({ kind: "engine" }),
+      icon: <Cog aria-hidden="true" />,
+    },
+    ...(presets ?? []).map((p) => ({
+      key: p.id,
+      label: p.name,
+      active: tab.kind === "preset" && tab.id === p.id,
+      onSelect: () => setTab({ kind: "preset", id: p.id }),
+      icon: (
+        <span
+          aria-hidden="true"
+          className="size-2.5 shrink-0 rounded-full"
+          style={{ background: p.color }}
+        />
+      ),
+    })),
+  ];
 
-      {/* Tab strip — Engine + each preset, plus draft + new */}
-      <div className="-mx-3 mb-5 px-3 md:-mx-6 md:px-6">
-        <div
-          className={cn(
-            "flex snap-x snap-mandatory items-center gap-1.5 overflow-x-auto pb-1",
-            "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-            "md:flex-wrap md:gap-2 md:overflow-x-visible md:pb-0",
-          )}
-        >
+  return (
+    <>
+      <PageHeader
+        title="Settings"
+        description="Saved changes apply right away, without a restart."
+      />
+
+      <ChipStrip
+        className="mb-4 lg:hidden"
+        aria-label="Settings sections"
+        value={sections.find((s) => s.active)?.key ?? "new"}
+        onValueChange={(key) => sections.find((s) => s.key === key)?.onSelect()}
+      >
+        {sections.map(({ key, active, label, icon }) => (
           <PresetChip
-            active={tab.kind === "engine"}
-            onSelect={() => setTab({ kind: "engine" })}
-            label="Engine"
-            color="var(--foreground)"
-            icon={<Cog className="size-3" strokeWidth={2} />}
+            key={key}
+            value={key}
+            active={active}
+            label={label}
+            icon={icon}
           />
-          {(presets ?? []).map((p) => (
-            <PresetChip
-              key={p.id}
-              active={tab.kind === "preset" && tab.id === p.id}
-              onSelect={() => setTab({ kind: "preset", id: p.id })}
-              label={p.name}
-              color={p.color}
-            />
+        ))}
+        {tab.kind === "draft" ? (
+          <PresetChip value="new" active label="New preset" />
+        ) : (
+          <NewChip onClick={() => setTab({ kind: "draft" })} />
+        )}
+      </ChipStrip>
+
+      <div className="items-start gap-6 lg:grid lg:grid-cols-[220px_minmax(0,1fr)]">
+        <nav
+          aria-label="Settings sections"
+          className="sticky top-24 hidden flex-col gap-1 lg:flex"
+        >
+          {sections.map(({ key, ...section }) => (
+            <Fragment key={key}>
+              <SectionLink {...section} />
+              {key === "engine" && (
+                <h2 className="mt-4 mb-1 px-4 text-sm text-muted-foreground">
+                  Presets
+                </h2>
+              )}
+            </Fragment>
           ))}
-          {tab.kind === "draft" && (
-            <PresetChip
-              active
-              onSelect={() => {}}
-              label="New preset"
-              color="var(--muted-foreground)"
-              icon={<Sparkles className="size-3" strokeWidth={2} />}
+          <SectionLink
+            label="New preset"
+            active={tab.kind === "draft"}
+            onSelect={() => tab.kind !== "draft" && setTab({ kind: "draft" })}
+            icon={<Plus aria-hidden="true" />}
+          />
+        </nav>
+
+        <div className="min-w-0">
+          {tab.kind === "engine" && <EnginePanel />}
+          {tab.kind === "preset" && (
+            <PresetEditor
+              key={`edit:${tab.id}`}
+              mode={{ kind: "edit", id: tab.id }}
+              onDelete={() => {
+                const p = (presets ?? []).find((x) => x.id === tab.id);
+                if (p) setDeletePreset(p);
+              }}
+              onClone={() => setTab({ kind: "draft", cloneFrom: tab.id })}
+              onCancel={() => setTab({ kind: "engine" })}
             />
           )}
-          {tab.kind !== "draft" && (
-            <NewChip onClick={() => setTab({ kind: "draft" })} />
+          {tab.kind === "draft" && (
+            <PresetEditor
+              key={tab.cloneFrom ? `clone:${tab.cloneFrom}` : "draft"}
+              mode={{ kind: "draft", cloneFrom: tab.cloneFrom }}
+              onCancel={() => setTab({ kind: "engine" })}
+              onCreated={(id) => setTab({ kind: "preset", id })}
+            />
           )}
         </div>
       </div>
-
-      {tab.kind === "engine" && <EnginePanel />}
-      {tab.kind === "preset" && (
-        <PresetEditor
-          key={`edit:${tab.id}`}
-          mode={{ kind: "edit", id: tab.id }}
-          onDelete={() => {
-            const p = (presets ?? []).find((x) => x.id === tab.id);
-            if (p) setDeletePreset(p);
-          }}
-          onClone={() => setTab({ kind: "draft", cloneFrom: tab.id })}
-          onCancel={() => setTab({ kind: "engine" })}
-        />
-      )}
-      {tab.kind === "draft" && (
-        <PresetEditor
-          key={tab.cloneFrom ? `clone:${tab.cloneFrom}` : "draft"}
-          mode={{ kind: "draft", cloneFrom: tab.cloneFrom }}
-          onCancel={() => setTab({ kind: "engine" })}
-          onCreated={(id) => setTab({ kind: "preset", id })}
-        />
-      )}
 
       <PresetDeleteDialog
         open={!!deletePreset}
         onOpenChange={(v) => !v && setDeletePreset(null)}
         preset={deletePreset}
       />
-    </div>
+    </>
+  );
+}
+
+function SectionLink({
+  label,
+  active,
+  onSelect,
+  icon,
+}: {
+  label: string;
+  active: boolean;
+  onSelect: () => void;
+  icon: React.ReactNode;
+}) {
+  return (
+    <Button
+      type="button"
+      variant={active ? "secondary" : "ghost"}
+      onClick={onSelect}
+      aria-current={active ? "page" : undefined}
+      className="h-11 justify-start gap-3 px-4"
+    >
+      <span className="grid size-4 shrink-0 place-items-center">{icon}</span>
+      <span className="truncate">{label}</span>
+    </Button>
   );
 }
 
@@ -247,7 +301,9 @@ function PresetEditor({
           toast.success(`Preset "${created.name}" created`);
           onCreated?.(created.id);
         } catch (e) {
-          toast.error(e instanceof Error ? e.message : "create failed");
+          toast.error(
+            e instanceof Error ? e.message : "Could not create the preset",
+          );
         }
         return;
       }
@@ -270,7 +326,7 @@ function PresetEditor({
         toast.success(`Preset "${value.name}" saved`);
         setConfirmOpen(false);
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "save failed");
+        toast.error(e instanceof Error ? e.message : "Could not save");
       }
     },
   });
@@ -289,275 +345,162 @@ function PresetEditor({
     try {
       const defaults = await fetchPresetDefaults(qc);
       form.setFieldValue("policy", defaults);
-      toast.message("Defaults loaded · review and save");
+      toast.message("Defaults loaded. Review and save to apply them.");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "fetch defaults failed");
+      toast.error(
+        e instanceof Error ? e.message : "Could not load the defaults",
+      );
     } finally {
       setResetting(false);
     }
   };
 
   if (mode.kind === "edit" && !preset) {
-    return (
-      <div className="px-3 py-6 font-mono text-[12px] text-muted-foreground">
-        › loading preset…
-      </div>
-    );
+    return <p className="py-6 text-muted-foreground">Loading preset…</p>;
   }
 
   return (
     <form
-      className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        form.handleSubmit();
+        // Enter in a field goes through the same review step as the Save button.
+        if (isDraft) form.handleSubmit();
+        else if (form.state.isDirty && form.state.isValid) setConfirmOpen(true);
       }}
     >
-      {/* Identity card with inline name + color picker */}
-      <section className="overflow-hidden rounded-md border bg-card">
-        <div className="flex items-center justify-between gap-3 px-3 py-3 md:px-4">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <form.AppField name="color">
-              {(field) => <field.ColorPickerField disabled={busy} />}
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row md:px-1 sm:items-center">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <form.AppField name="color">
+            {(field) => <field.ColorPickerField disabled={busy} />}
+          </form.AppField>
+          <div className="min-w-0 flex-1">
+            <form.AppField name="name">
+              {(field) => (
+                <field.InlineEditField
+                  placeholder="Preset name"
+                  disabled={busy}
+                  startInEditMode={isDraft}
+                  ariaLabel="Edit preset name"
+                  className="text-xl font-medium"
+                />
+              )}
             </form.AppField>
-            <div className="min-w-0 flex-1">
-              <form.AppField name="name">
-                {(field) => (
-                  <field.InlineEditField
-                    placeholder={isDraft ? "Preset name" : "click to rename"}
-                    disabled={busy}
-                    startInEditMode={isDraft}
-                    ariaLabel="Edit preset name"
-                    className="text-[14px] font-semibold leading-tight md:text-[15px]"
-                  />
-                )}
-              </form.AppField>
-              <form.Subscribe selector={(s) => s.values.name}>
-                {(name) => (
-                  <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground/70">
-                    <span>
-                      #
-                      {isDraft
-                        ? slugifyName(name) || "preset"
-                        : (preset?.id ?? "")}
-                    </span>
-                    {!isDraft && preset?.is_default && (
-                      <>
-                        <span className="text-muted-foreground/40">·</span>
-                        <span>default</span>
-                      </>
-                    )}
-                    {isDraft && (
-                      <>
-                        <span className="text-muted-foreground/40">·</span>
-                        <span className="text-muted-foreground/55">draft</span>
-                      </>
-                    )}
-                  </div>
-                )}
-              </form.Subscribe>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <form.Subscribe
-              selector={(s) => ({
-                isValid: s.isValid,
-                isDirty: s.isDirty,
-                values: s.values,
-              })}
-            >
-              {({ isValid, isDirty, values }) => {
-                const editDiff: DiffListItem[] = preset
-                  ? buildPresetDiff(preset, values)
-                  : [];
-                if (isDraft) {
-                  return (
-                    <div
-                      key="draft-actions"
-                      className="flex items-center gap-1.5 animate-in fade-in-0 slide-in-from-right-2 duration-200 ease-out"
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 gap-1.5 px-2.5 text-[12px]"
-                        onClick={onCancel}
-                        disabled={busy}
-                      >
-                        <X className="size-3.5" strokeWidth={2} />
-                        <span className="hidden md:inline">Cancel</span>
-                      </Button>
-                      <Button
-                        type="submit"
-                        size="sm"
-                        className="h-8 gap-1.5 px-3 text-[12px]"
-                        disabled={!isValid || busy}
-                      >
-                        <Save className="size-3.5" strokeWidth={2} />
-                        {createMut.isPending ? "Creating…" : "Create"}
-                      </Button>
-                    </div>
-                  );
-                }
-                if (isDirty) {
-                  return (
-                    <div
-                      key="dirty-actions"
-                      className="flex items-center gap-1.5 animate-in fade-in-0 slide-in-from-right-2 duration-200 ease-out"
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 gap-1.5 px-2.5 text-[12px]"
-                        onClick={() => form.reset()}
-                        disabled={busy}
-                      >
-                        <X className="size-3.5" strokeWidth={2} />
-                        <span className="hidden md:inline">Discard</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="h-8 gap-1.5 px-3 text-[12px]"
-                        onClick={() => setConfirmOpen(true)}
-                        disabled={!isValid || busy}
-                      >
-                        <Save className="size-3.5" strokeWidth={2} />
-                        {updateMut.isPending ? "Saving…" : "Save"}
-                        {editDiff.length > 0 && (
-                          <span className="ml-0.5 rounded-full bg-foreground/15 px-1.5 font-mono text-[10px] tabular-nums leading-none py-[3px]">
-                            {editDiff.length}
-                          </span>
-                        )}
-                      </Button>
-                    </div>
-                  );
-                }
-                if (preset && !preset.is_default) {
-                  return (
-                    <div
-                      key="clean-actions"
-                      className="flex items-center gap-1.5 animate-in fade-in-0 slide-in-from-right-2 duration-200 ease-out"
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 gap-1.5 px-2.5 text-[12px]"
-                        onClick={onClone}
-                        title="Create a new preset prefilled with these values"
-                      >
-                        <Copy className="size-3.5" strokeWidth={2} />
-                        <span className="hidden md:inline">Clone</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 gap-1.5 px-2.5 text-[12px] text-destructive hover:bg-destructive/10 hover:text-destructive"
-                        onClick={onDelete}
-                      >
-                        <Trash2 className="size-3.5" strokeWidth={2} />
-                        <span className="hidden md:inline">Delete</span>
-                      </Button>
-                    </div>
-                  );
-                }
-                if (preset?.is_default) {
-                  return (
-                    <div
-                      key="default-clean-actions"
-                      className="flex items-center gap-1.5 animate-in fade-in-0 slide-in-from-right-2 duration-200 ease-out"
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 gap-1.5 px-2.5 text-[12px]"
-                        onClick={onClone}
-                        title="Create a new preset prefilled with these values"
-                      >
-                        <Copy className="size-3.5" strokeWidth={2} />
-                        <span className="hidden md:inline">Clone</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 gap-1.5 px-2.5 text-[12px]"
-                        onClick={onResetDefaults}
-                        disabled={busy}
-                        title="Load compile-time default policy"
-                      >
-                        {resetting ? (
-                          <Loader2
-                            className="size-3.5 animate-spin"
-                            strokeWidth={2}
-                          />
-                        ) : (
-                          <RotateCcw className="size-3.5" strokeWidth={2} />
-                        )}
-                        <span className="hidden md:inline">Reset</span>
-                      </Button>
-                    </div>
-                  );
-                }
-                return null;
-              }}
-            </form.Subscribe>
+            {preset && (
+              <p className="pl-2 text-xs text-muted-foreground">
+                {preset.is_default
+                  ? "Used when a torrent is added without a preset"
+                  : "Used by the torrents you add to it"}
+              </p>
+            )}
           </div>
         </div>
-      </section>
+        {preset && (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onClone}
+              disabled={busy}
+            >
+              <Copy /> Duplicate
+            </Button>
+            {preset.is_default ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-w-36"
+                onClick={onResetDefaults}
+                disabled={busy}
+              >
+                {resetting ? <Spinner /> : <RotateCcw />}
+                Load defaults
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                className="min-w-36"
+                onClick={onDelete}
+                disabled={busy}
+              >
+                <Trash2 /> Delete
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
 
-      <PresetPolicyFields form={form} fields="policy" hideCeiling={false} />
+      <PresetPolicyFields form={form} fields="policy" />
 
-      {!isDraft && preset && (
-        <form.Subscribe selector={(s) => s.values}>
-          {(values) => (
-            <SaveConfirmDialog
-              open={confirmOpen}
-              onOpenChange={setConfirmOpen}
-              eyebrow={`Preset · ${preset.name}`}
-              title="Apply preset changes?"
-              description="Changes apply live to all torrents in this preset on the next bandwidth tick."
-              items={buildPresetDiff(preset, values)}
-              pending={updateMut.isPending}
-              confirmLabel="Save preset"
-              onConfirm={() => form.handleSubmit()}
-            />
-          )}
-        </form.Subscribe>
-      )}
+      <form.Subscribe
+        selector={(s) => ({
+          isValid: s.isValid,
+          isDirty: s.isDirty,
+          values: s.values,
+        })}
+      >
+        {({ isValid, isDirty, values }) => {
+          const changes = preset ? buildPresetDiff(preset, values) : [];
+          return (
+            <>
+              {isDraft ? (
+                <SaveBar
+                  open
+                  message={values.name || "New preset"}
+                  discardLabel="Cancel"
+                  saveLabel={
+                    createMut.isPending ? "Creating…" : "Create preset"
+                  }
+                  canSave={isValid && !!values.name.trim()}
+                  busy={busy}
+                  onDiscard={onCancel}
+                />
+              ) : (
+                <SaveBar
+                  open={isDirty && changes.length > 0}
+                  message={
+                    isValid ? countChanges(changes.length) : "Check the fields"
+                  }
+                  saveLabel="Review"
+                  canSave={isValid}
+                  busy={busy}
+                  onDiscard={() => form.reset()}
+                />
+              )}
+              {preset && (
+                <SaveConfirmDialog
+                  open={confirmOpen}
+                  onOpenChange={setConfirmOpen}
+                  title={`Save “${preset.name}”?`}
+                  description="Applies to every torrent in this preset within seconds."
+                  items={changes}
+                  pending={updateMut.isPending}
+                  confirmLabel="Save preset"
+                  onConfirm={() => form.handleSubmit()}
+                />
+              )}
+            </>
+          );
+        }}
+      </form.Subscribe>
     </form>
   );
 }
 
+const countChanges = (n: number) =>
+  `${n} unsaved ${n === 1 ? "change" : "changes"}`;
+
 function buildPresetDiff(preset: Preset, value: PresetForm): DiffListItem[] {
   const items: DiffListItem[] = [];
   if (value.name !== preset.name)
-    items.push({ key: "name", from: preset.name, to: value.name });
+    items.push({ key: "Name", from: preset.name, to: value.name });
   if (value.color.toLowerCase() !== preset.color.toLowerCase())
-    items.push({ key: "color", from: preset.color, to: value.color });
-  items.push(...diffPolicy(preset.policy, value.policy));
+    items.push({ key: "Colour", from: preset.color, to: value.color });
+  items.push(...diffList(preset.policy, value.policy));
   return items;
-}
-
-function slugifyName(s: string): string {
-  let out = "";
-  let prevDash = false;
-  for (const c of s) {
-    const lc = c.toLowerCase();
-    if (/[a-z0-9]/.test(lc)) {
-      out += lc;
-      prevDash = false;
-    } else if (!prevDash && out.length > 0) {
-      out += "-";
-      prevDash = true;
-    }
-  }
-  while (out.endsWith("-")) out = out.slice(0, -1);
-  return out.slice(0, 32);
 }
 
 /* ───────────────────────── ENGINE PANEL ───────────────────────── */
@@ -569,9 +512,9 @@ function EnginePanel() {
   const cfg = useConfig();
   if (!cfg.data) {
     return (
-      <div className="px-3 py-6 font-mono text-[12px] text-muted-foreground">
-        {cfg.isLoading ? "› loading config…" : "› no config available"}
-      </div>
+      <p className="py-6 text-muted-foreground">
+        {cfg.isLoading ? "Loading settings…" : "Could not load the settings"}
+      </p>
     );
   }
   return <EnginePanelForm initial={cfg.data} />;
@@ -596,10 +539,10 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
       try {
         const next = await update.mutateAsync(patch);
         form.reset(next);
-        toast.success("Engine config saved");
+        toast.success("Settings saved");
         setConfirmOpen(false);
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "save failed");
+        toast.error(e instanceof Error ? e.message : "Could not save");
       }
     },
   });
@@ -608,10 +551,14 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
     setResetting(true);
     try {
       const defaults = await fetchConfigDefaults(qc);
-      form.reset(defaults);
-      toast.message("Defaults loaded · review and save");
+      for (const key of Object.keys(defaults) as (keyof ConfigBody)[]) {
+        form.setFieldValue(key, defaults[key]);
+      }
+      toast.message("Defaults loaded. Review and save to apply them.");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "fetch defaults failed");
+      toast.error(
+        e instanceof Error ? e.message : "Could not load the defaults",
+      );
     } finally {
       setResetting(false);
     }
@@ -621,205 +568,139 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        form.handleSubmit();
+        if (form.state.isDirty && form.state.isValid) setConfirmOpen(true);
       }}
     >
-      <form.Subscribe
-        selector={(s) => ({
-          isDirty: s.isDirty,
-          isValid: s.isValid,
-          values: s.values,
-        })}
-      >
-        {({ isDirty, isValid, values }) => {
-          const engineDiff = diffConfigList(initial, values);
-          return (
-            <div
-              aria-hidden={!isDirty}
-              className={cn(
-                "grid transition-[grid-template-rows,margin-bottom] duration-200 ease-out",
-                isDirty ? "mb-4 grid-rows-[1fr]" : "mb-0 grid-rows-[0fr]",
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <div className="grid gap-4">
+          <Panel
+            title="Network"
+            description="How this server announces and is reached."
+          >
+            <form.AppField name="announce_port">
+              {(field) => (
+                <field.NullableNumberRow
+                  label="Announce port"
+                  hint="Empty uses the peer listener port"
+                  min={1}
+                  max={65535}
+                />
               )}
-            >
-              <div className="min-h-0 overflow-hidden">
-                <div
-                  className={cn(
-                    "flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/[0.04] p-2 shadow-sm transition-opacity duration-200 ease-out",
-                    isDirty ? "opacity-100" : "pointer-events-none opacity-0",
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="ml-1 size-1.5 shrink-0 rounded-full bg-amber-500"
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                    {engineDiff.length} unsaved change
-                    {engineDiff.length === 1 ? "" : "s"}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 gap-1.5 px-2.5 text-[12px]"
-                    onClick={() => form.reset()}
-                    disabled={!isDirty || update.isPending}
-                    tabIndex={isDirty ? 0 : -1}
-                  >
-                    <X className="size-3.5" strokeWidth={2} />
-                    Discard
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-8 gap-1.5 px-3 text-[12px]"
-                    onClick={() => setConfirmOpen(true)}
-                    disabled={!isDirty || !isValid || update.isPending}
-                    tabIndex={isDirty ? 0 : -1}
-                  >
-                    <Save className="size-3.5" strokeWidth={2} />
-                    {update.isPending ? "Saving…" : "Review & save"}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          );
-        }}
-      </form.Subscribe>
+            </form.AppField>
+            <form.Subscribe selector={(s) => s.values.announce_port}>
+              {(port) => <ConnectivityRow port={port ?? null} />}
+            </form.Subscribe>
+            <form.AppField name="max_concurrent_announces">
+              {(field) => (
+                <field.NumberRow
+                  label="Announces at once"
+                  hint="0 means no limit"
+                  min={0}
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="bandwidth_tick_ms">
+              {(field) => (
+                <field.NumberRow
+                  label="Bandwidth tick"
+                  hint="Milliseconds between speed updates"
+                  min={1}
+                />
+              )}
+            </form.AppField>
+          </Panel>
 
-      <div className="space-y-4 md:columns-2 md:gap-4 md:space-y-0 [&>*]:mb-4 [&>*]:break-inside-avoid">
-        <Panel
-          icon={Wifi}
-          title="Network"
-          description="announce port + concurrency caps"
-        >
-          <form.AppField name="announce_port">
-            {(field) => (
-              <field.NullableNumberRow
-                label="Announce port"
-                hint="empty = use bound peer-port"
-                min={1}
-                max={65535}
-                placeholder="auto"
-              />
-            )}
-          </form.AppField>
-          <form.AppField name="max_concurrent_announces">
-            {(field) => (
-              <field.NumberRow
-                label="Max concurrent announces"
-                hint="0 = unlimited"
-                min={0}
-              />
-            )}
-          </form.AppField>
-          <form.AppField name="bandwidth_tick_ms">
-            {(field) => (
-              <field.NumberRow
-                label="Bandwidth tick"
-                hint="ms · simulator interval"
-                min={1}
-              />
-            )}
-          </form.AppField>
-          <form.Subscribe selector={(s) => s.values.announce_port}>
-            {(port) => <ConnectivityRow port={port ?? null} />}
-          </form.Subscribe>
-        </Panel>
+          <Card bleed>
+            <CardHeader>
+              <CardTitle>Defaults</CardTitle>
+              <CardDescription>
+                Fills in the default engine settings. Nothing changes until you
+                save.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onReset}
+                disabled={resetting}
+              >
+                {resetting ? <Spinner /> : <RotateCcw />}
+                Load defaults
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
 
         <Panel
-          icon={Cloud}
-          title="HTTP tracker client"
-          description="reqwest knobs · null = library default"
+          title="Tracker connections"
+          description="Empty fields use the HTTP library's defaults."
         >
           {(
             [
               [
                 "http_tracker_connect_timeout_secs",
                 "Connect timeout",
-                "seconds",
+                "Seconds",
               ],
               [
                 "http_tracker_request_timeout_secs",
                 "Request timeout",
-                "seconds",
+                "Seconds",
               ],
-              ["http_tracker_max_idle_per_host", "Max idle per host", null],
-              ["http_tracker_max_redirects", "Max redirects", null],
-              ["http_tracker_tcp_keepalive_secs", "TCP keepalive", "seconds"],
+              [
+                "http_tracker_max_idle_per_host",
+                "Idle connections per host",
+                undefined,
+              ],
+              ["http_tracker_max_redirects", "Redirects to follow", undefined],
+              ["http_tracker_tcp_keepalive_secs", "TCP keepalive", "Seconds"],
               [
                 "http_tracker_pool_idle_timeout_secs",
-                "Pool idle timeout",
-                "seconds",
+                "Close idle connections after",
+                "Seconds",
               ],
             ] as const
           ).map(([key, label, hint]) => (
             <form.AppField key={key} name={key}>
               {(field) => (
-                <field.NullableNumberRow
-                  label={label}
-                  hint={hint ?? undefined}
-                  min={0}
-                  placeholder="auto"
-                />
+                <field.NullableNumberRow label={label} hint={hint} min={0} />
               )}
             </form.AppField>
           ))}
         </Panel>
-
-        <section className="@container flex flex-col overflow-hidden rounded-md border border-destructive/30 bg-destructive/[0.03]">
-          <header className="flex items-center gap-2 border-b border-destructive/20 px-4 py-2.5 md:px-5">
-            <span
-              className="inline-flex size-5 items-center justify-center rounded-sm bg-destructive/15 text-destructive"
-              aria-hidden="true"
-            >
-              <AlertTriangle className="size-3" strokeWidth={1.75} />
-            </span>
-            <h2 className="text-[13px] font-semibold leading-none tracking-tight text-destructive">
-              Danger zone
-            </h2>
-          </header>
-          <div className="flex flex-col items-start gap-3 bg-background px-4 py-3 md:px-5 @md:flex-row @md:items-center @md:justify-between">
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-medium leading-tight">
-                Reset engine to compile-time defaults
-              </div>
-              <div className="mt-0.5 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground/70">
-                loads defaults · review and save
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 px-3 text-[12px] text-destructive hover:bg-destructive/10 hover:text-destructive"
-              onClick={onReset}
-              disabled={resetting}
-            >
-              {resetting ? (
-                <Loader2 className="size-3.5 animate-spin" strokeWidth={2} />
-              ) : (
-                <RotateCcw className="size-3.5" strokeWidth={2} />
-              )}
-              Reset
-            </Button>
-          </div>
-        </section>
       </div>
 
-      <form.Subscribe selector={(s) => s.values}>
-        {(values) => (
-          <SaveConfirmDialog
-            open={confirmOpen}
-            onOpenChange={setConfirmOpen}
-            eyebrow="Engine"
-            title="Apply engine changes?"
-            description="Engine infra knobs apply live. HTTP-tracker pool changes take effect on the next outgoing announce."
-            items={diffConfigList(initial, values)}
-            pending={update.isPending}
-            confirmLabel="Save engine"
-            onConfirm={() => form.handleSubmit()}
-          />
-        )}
+      <form.Subscribe
+        selector={(s) => ({ isValid: s.isValid, values: s.values })}
+      >
+        {({ isValid, values }) => {
+          const changes = diffList(initial, values);
+          return (
+            <>
+              <SaveBar
+                open={changes.length > 0}
+                message={
+                  isValid ? countChanges(changes.length) : "Check the fields"
+                }
+                saveLabel="Review"
+                canSave={isValid}
+                busy={update.isPending}
+                onDiscard={() => form.reset(initial)}
+              />
+              <SaveConfirmDialog
+                open={confirmOpen}
+                onOpenChange={setConfirmOpen}
+                title="Save engine settings?"
+                description="Tracker connection changes take effect on the next announce."
+                items={changes}
+                pending={update.isPending}
+                confirmLabel="Save settings"
+                onConfirm={() => form.handleSubmit()}
+              />
+            </>
+          );
+        }}
       </form.Subscribe>
     </form>
   );
@@ -839,87 +720,60 @@ function diffConfig(prev: ConfigBody, next: ConfigBody): ConfigUpdate {
 }
 
 function Panel({
-  icon: Icon,
   title,
   description,
   children,
 }: {
-  icon: typeof Wifi;
   title: string;
-  description?: string;
+  description: string;
   children: React.ReactNode;
 }) {
   return (
-    <section className="overflow-hidden rounded-md border bg-card">
-      <header className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-2.5 md:px-5">
-        <div className="flex items-center gap-2">
-          <span
-            className="inline-flex size-5 items-center justify-center rounded-sm bg-foreground/[0.06] text-foreground/70"
-            aria-hidden="true"
-          >
-            <Icon className="size-3" strokeWidth={1.75} />
-          </span>
-          <h2 className="text-[13px] font-semibold leading-none tracking-tight">
-            {title}
-          </h2>
-        </div>
-        {description && (
-          <span className="hidden font-mono text-[10px] uppercase tracking-wider text-muted-foreground/65 md:inline">
-            {description}
-          </span>
-        )}
-      </header>
-      <div className="divide-y divide-border/40 bg-background">{children}</div>
-    </section>
+    <Card bleed>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+        <CardDescription>{description}</CardDescription>
+      </CardHeader>
+      <CardRows>{children}</CardRows>
+    </Card>
   );
 }
-
-/* ---- Connectivity check ---- */
 
 function ConnectivityRow({ port }: { port: number | null }) {
   const check = useCheckConnectivity();
   const onClick = async () => {
     try {
-      const res = await check.mutateAsync(port ?? undefined);
-      const v4 = res.ipv4.reachable ? "ok" : "fail";
-      const v6 = res.ipv6.reachable ? "ok" : "fail";
-      toast.message(`port ${res.port} · v4 ${v4} · v6 ${v6}`);
+      await check.mutateAsync(port ?? undefined);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "check failed");
+      toast.error(e instanceof Error ? e.message : "Port check failed");
     }
   };
   const r = check.data;
   return (
-    <div className="flex flex-col gap-1.5 px-4 py-2.5 md:px-5">
-      <div className="flex items-center justify-between gap-3">
+    <div className="px-4 md:px-5 py-3">
+      <div className="flex min-h-10 items-center justify-between gap-4">
         <div className="min-w-0 flex-1">
-          <div className="text-[12.5px] font-medium leading-tight">
-            Connectivity check
-          </div>
-          <div className="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/65">
-            tests configured port · v4 + v6
-          </div>
+          <div className="font-medium">Port check</div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Tests from outside, over IPv4 and IPv6
+          </p>
         </div>
         <Button
+          type="button"
           size="sm"
-          variant="ghost"
-          className="h-7 gap-1.5 px-2.5 text-[12px]"
+          variant="outline"
           onClick={onClick}
           disabled={check.isPending}
         >
-          {check.isPending ? (
-            <Loader2 className="size-3.5 animate-spin" strokeWidth={2} />
-          ) : (
-            <Wifi className="size-3.5" strokeWidth={2} />
-          )}
-          Test
+          {check.isPending && <Spinner />}
+          {check.isPending ? "Checking…" : "Check"}
         </Button>
       </div>
       {r && (
-        <div className="grid grid-cols-1 gap-1.5 pt-1 lg:grid-cols-2">
+        <ul className="mt-3 space-y-2" aria-live="polite">
           <FamilyLine label="IPv4" data={r.ipv4} port={r.port} />
           <FamilyLine label="IPv6" data={r.ipv6} port={r.port} />
-        </div>
+        </ul>
       )}
     </div>
   );
@@ -935,46 +789,43 @@ function FamilyLine({
   port: number;
 }) {
   return (
-    <div className="flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/30 px-2 py-1.5 font-mono text-[10.5px]">
-      {data.reachable ? (
-        <CheckCircle2 className="size-3 text-success" strokeWidth={2} />
-      ) : (
-        <XCircle className="size-3 text-destructive" strokeWidth={2} />
-      )}
-      <span className="shrink-0 font-medium uppercase tracking-wider">
-        {label}
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <Badge variant={data.reachable ? "success" : "destructive"}>
+        {data.reachable ? <Check /> : <X />}
+        {label} {data.reachable ? "reachable" : "unreachable"}
+      </Badge>
+      <span className="text-xs break-all text-muted-foreground tabular-nums">
+        {data.public_ip ? `${data.public_ip}:${port}` : data.error}
       </span>
-      <span className="ml-auto break-all text-right tabular-nums text-muted-foreground/70">
-        {data.public_ip ? `${data.public_ip}:${port}` : (data.error ?? "—")}
-      </span>
-    </div>
+    </li>
   );
 }
 
 /* ---- Diff helpers (review-and-save dialogs) ---- */
 
 function fmtVal(v: unknown): string {
-  if (v === null || v === undefined) return "—";
-  if (typeof v === "boolean") return v ? "on" : "off";
+  if (v === null || v === undefined) return "Auto";
+  if (typeof v === "boolean") return v ? "On" : "Off";
   return String(v);
 }
 
-function diffConfigList(prev: ConfigBody, next: ConfigBody): DiffListItem[] {
-  const out: DiffListItem[] = [];
-  for (const k of Object.keys(next) as (keyof ConfigBody)[]) {
-    if (next[k] !== prev[k]) {
-      out.push({ key: k, from: fmtVal(prev[k]), to: fmtVal(next[k]) });
-    }
-  }
-  return out;
+/** `http_tracker_max_redirects` → `HTTP tracker max redirects`. */
+function fmtKey(key: string): string {
+  const words = key
+    .replaceAll("_", " ")
+    .replace(/\b(http|tcp)\b/g, (w) => w.toUpperCase());
+  return words[0].toUpperCase() + words.slice(1);
 }
 
-function diffPolicy(prev: PresetPolicy, next: PresetPolicy): DiffListItem[] {
-  const out: DiffListItem[] = [];
-  for (const k of Object.keys(next) as (keyof PresetPolicy)[]) {
-    if (next[k] !== prev[k]) {
-      out.push({ key: k, from: fmtVal(prev[k]), to: fmtVal(next[k]) });
-    }
-  }
-  return out;
+function diffList<T extends ConfigBody | PresetPolicy>(
+  prev: T,
+  next: T,
+): DiffListItem[] {
+  return (Object.keys(next) as (keyof T & string)[])
+    .filter((k) => next[k] !== prev[k])
+    .map((k) => ({
+      key: fmtKey(k),
+      from: fmtVal(prev[k]),
+      to: fmtVal(next[k]),
+    }));
 }

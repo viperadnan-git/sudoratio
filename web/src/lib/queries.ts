@@ -2,12 +2,14 @@
 
 import {
   type QueryClient,
+  queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
+import { recordSpeeds } from "@/lib/speed-history";
 import type {
   ClientProfileSummary,
   ConfigBody,
@@ -54,12 +56,12 @@ export function useHealth() {
   });
 }
 
-export function useConfig() {
-  return useQuery({
-    queryKey: qk.config,
-    queryFn: () => api<ConfigBody>("/api/v1/config"),
-  });
-}
+export const configQuery = queryOptions({
+  queryKey: qk.config,
+  queryFn: () => api<ConfigBody>("/api/v1/config"),
+});
+
+export const useConfig = () => useQuery(configQuery);
 
 export function fetchConfigDefaults(qc: QueryClient) {
   return qc.fetchQuery({
@@ -149,7 +151,14 @@ export function useTorrents({
 }
 
 export function useTorrent(infoHash: string | undefined) {
+  const qc = useQueryClient();
   return useQuery({
+    // The list already holds the torrent, so the sheet opens at its final size.
+    placeholderData: () =>
+      qc
+        .getQueriesData<{ items?: Torrent[] }>({ queryKey: ["torrents"] })
+        .flatMap(([, data]) => data?.items ?? [])
+        .find((t) => t.info_hash === infoHash),
     queryKey: infoHash ? qk.torrent(infoHash) : ["torrents", "__none__"],
     queryFn: () => api<Torrent>(`/api/v1/torrents/${infoHash}`),
     enabled: !!infoHash,
@@ -277,10 +286,18 @@ export function useAssignTorrentPreset() {
   });
 }
 
+export const presetsQuery = queryOptions({
+  queryKey: qk.presets,
+  queryFn: async () => {
+    const presets = await api<Preset[]>("/api/v1/presets");
+    recordSpeeds(presets);
+    return presets;
+  },
+});
+
 export function usePresets() {
   return useQuery({
-    queryKey: qk.presets,
-    queryFn: () => api<Preset[]>("/api/v1/presets"),
+    ...presetsQuery,
     refetchInterval: 5_000,
     placeholderData: (prev) => prev,
   });

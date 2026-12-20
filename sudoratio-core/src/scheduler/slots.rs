@@ -373,6 +373,19 @@ mod tests {
         engine.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn pages_follow_queue_order() {
+        let engine = engine_with_cap(1);
+        for i in [5, 3, 9, 1] {
+            let name = format!("t{i}");
+            engine.add_torrent_metainfo(meta(&name, i)).await.unwrap();
+        }
+        let (items, total) = engine.list_torrents_paginated(None, 1, 2).await;
+        let names: Vec<_> = items.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!((names, total), (vec!["t3", "t9"], 4));
+        engine.shutdown().await;
+    }
+
     // Silences unused-import warning when not all helpers consumed in this file.
     #[allow(dead_code)]
     fn _phantom(_: PresetPolicy) {}

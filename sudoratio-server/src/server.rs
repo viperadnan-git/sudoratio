@@ -7,6 +7,7 @@ use axum::middleware::from_fn_with_state;
 use axum::routing::{get, post};
 use axum::Router;
 use tower::limit::ConcurrencyLimitLayer;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::Level;
@@ -98,6 +99,7 @@ pub fn build_router(state: Arc<AppState>, api_concurrency: usize) -> Router {
         // match an API route is served from the embedded `web/dist/client/` bundle (with an
         // `_shell.html` fallback for client-side routes).
         .fallback(static_assets::fallback)
+        .layer(CompressionLayer::new())
         .layer(ConcurrencyLimitLayer::new(api_concurrency.max(1)))
         .layer(trace)
         .layer(CorsLayer::permissive())

@@ -45,6 +45,8 @@ Put reference material in those files and link to it. Keep only commands and rul
 - A SQLite schema change needs its own upgrade step. New `PresetPolicy` fields need `#[serde(default)]`.
 - To support a new client version, append a variant and keep the existing ones.
 - Never remove a base field from a bundled client. Users' own variants inherit it.
+- UI components: check shadcn first (`bunx shadcn@latest add <name>` in `web/`), then restyle the installed file in `web/src/components/ui`. Never hand-roll a component shadcn has. Change its `cn` import to `@/lib/utils` and remove the `cn` package it adds.
+- Colours, fonts and surfaces (`panel`, `raised`, `hatch`, `ticks`) live in `web/src/styles.css`. Use them instead of one-off values.
 
 ## Keep in sync
 
