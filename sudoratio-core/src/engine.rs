@@ -1586,6 +1586,142 @@ mod tests {
         url
     }
 
+    /// HTTP tracker that keeps the raw requests and answers each with `body`.
+    fn recording_tracker(body: &'static str) -> (String, Arc<PlMutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/announce", listener.local_addr().unwrap());
+        let requests = Arc::new(PlMutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut raw = Vec::new();
+                let mut buf = [0; 4096];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => raw.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                seen.lock().push(String::from_utf8(raw).unwrap());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, requests)
+    }
+
+    /// Starts, announces and pauses one seeding torrent. Returns the three raw requests.
+    async fn announce_cycle(profile: &str, body: &'static str) -> Vec<String> {
+        const INFO_HASH: &str = "6726b337106ff9a5a85620e328994dbb8ad3d310";
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        *engine.tracker_reported_ip.lock() = TrackerReportedIpCache {
+            ip: Some("203.0.113.7".parse().unwrap()),
+            refresh_after: std::time::Instant::now() + Duration::from_secs(600),
+        };
+        pin(&engine, profile);
+        let (url, requests) = recording_tracker(body);
+        let meta = MetainfoTorrent {
+            name: "captured".into(),
+            info_hash: INFO_HASH.into(),
+            info_hash_bytes: hex::decode(INFO_HASH).unwrap().try_into().unwrap(),
+            trackers: TrackersHttp {
+                tiers: vec![vec![url]],
+            },
+            size: 65536,
+            download_before_seed: false,
+        };
+        let id = engine.add_torrent_metainfo(meta).await.unwrap();
+        until("started", || {
+            engine.export_torrent(id).unwrap().runtime.announce_count > 0
+        })
+        .await;
+        let zero = AnnounceQueryOverrides {
+            uploaded: Some(0),
+            ..Default::default()
+        };
+        let failed = engine
+            .announce_torrents(&[id], AnnounceEvent::None, zero)
+            .await;
+        assert!(failed.is_empty());
+        assert!(engine.pause_torrents(&[id]).await.is_empty());
+        until("stopped", || requests.lock().len() == 3).await;
+        let requests = requests.lock().clone();
+        requests
+    }
+
+    /// `(profile, info_hash, query after the peer ID)`, as captured from
+    /// the real clients. `KEY` and `key` are 8 hex digits in that case.
+    const CAPTURED: &[(&str, &str, &str)] = &[
+        (
+            "deluge@2.2.0",
+            "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
+        ),
+        (
+            "qbittorrent@5.2.3",
+            "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
+        ),
+        // The addresses are from Transmission's source; the capture had no public address.
+        (
+            "transmission@4.1.5",
+            "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&numwant=80&key=KEY&compact=1&supportcrypto=1{event}&ipv4=203.0.113.7",
+        ),
+        (
+            "rtorrent@0.16.30",
+            "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
+            "&compact=1&key=key&port=51413&uploaded=0&downloaded=0&left=0{event}",
+        ),
+    ];
+
+    #[tokio::test]
+    async fn announces_match_captured_clients() {
+        for (profile, info_hash, query) in CAPTURED {
+            let sent = announce_cycle(profile, "d8:intervali1800e5:peers0:e").await;
+            for (raw, event) in sent.iter().zip(["&event=started", "", "&event=stopped"]) {
+                let mut query = regex::escape(&query.replace("{event}", event))
+                    .replace("key=KEY", "key=[0-9A-F]{8}")
+                    .replace("key=key", "key=[0-9a-f]{8}");
+                if event == "&event=stopped" {
+                    query = query
+                        .replace("numwant=200", "numwant=0")
+                        .replace("numwant=80", "numwant=0");
+                }
+                let line = format!(
+                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\n",
+                    regex::escape(info_hash)
+                );
+                assert!(
+                    regex::Regex::new(&line).unwrap().is_match(raw),
+                    "{profile} sent {raw}\nwanted {line}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_oldest_libtorrent_clients_drop_leading_zeros() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        for r in engine.profiles.iter() {
+            let id = r.key().0.as_str();
+            if !id.starts_with("deluge@") && !id.starts_with("qbittorrent@") {
+                continue;
+            }
+            let padded = (0..300).all(|_| {
+                engine.identities.clear();
+                let key = engine.resolve_announce_key(&r.spec, &[0; 20], AnnounceEvent::Started);
+                key.unwrap().unwrap().len() == 8
+            });
+            let oldest = ["deluge@1.3.15", "qbittorrent@3.3.16"].contains(&id);
+            assert_eq!(padded, !oldest, "{id}");
+        }
+    }
+
     async fn add(engine: &Engine, hash: u8, url: &str) -> TorrentId {
         let meta = MetainfoTorrent {
             name: format!("t{hash}"),

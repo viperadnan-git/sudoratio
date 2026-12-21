@@ -168,7 +168,8 @@ mod tests {
 
     use super::*;
     use crate::profile::schema::{
-        ClientProfileSpec, PeerAlgorithmSpec, PeerIdGenerator, RefreshOnPolicy, UrlEncoderCfg,
+        ClientProfileSpec, KeyAlgorithmSpec, PeerAlgorithmSpec, PeerIdGenerator, RefreshOnPolicy,
+        UrlEncoderCfg,
     };
 
     fn client_spec(
@@ -307,5 +308,33 @@ mod tests {
         let q = run_query(&client, 51413, AnnounceEvent::None, Some(IpAddr::V6(addr))).unwrap();
         assert!(q.contains("ipv6="), "q={q}");
         assert!(!q.contains("{ipv6}"));
+    }
+
+    #[test]
+    fn transmission_formats_by_version() {
+        let toml = include_str!("../profile/bundled/files/transmission.toml");
+        let specs = crate::profile::parse_client_doc(toml).unwrap().resolve();
+        let exclusion = |s: &ClientProfileSpec| {
+            compile_url_encoder_exclusion(&s.url_encoder.encoding_exclusion_pattern).unwrap()
+        };
+        for s in specs.unwrap() {
+            assert_eq!(
+                url_encode_query_bytes(b"a.b_c~d-(", &exclusion(&s), false),
+                "a.b_c~d-%28",
+                "{}",
+                s.id
+            );
+            let old = s.id.contains("@2.") || s.id.contains("@3.");
+            let case = if old { "lower" } else { "upper" };
+            assert_eq!(s.url_encoder.encoded_hex_case, case, "{}", s.id);
+            let key = s.key_generator.unwrap();
+            assert_eq!(key.key_case.as_deref(), Some(case), "{}", s.id);
+            assert_eq!(
+                matches!(key.algorithm, KeyAlgorithmSpec::DigitRangeHex { .. }),
+                old,
+                "{}",
+                s.id
+            );
+        }
     }
 }

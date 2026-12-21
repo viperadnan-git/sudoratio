@@ -68,7 +68,7 @@ host: 127.0.0.1:6969
 | `uploaded`, `downloaded`, `left` | The [bandwidth model](#bandwidth-model) |
 | `event` | The [event](#announce-timing); left out of regular announces |
 | `numwant` | The profile, with a separate value for `stopped` |
-| `ip`, `ipv6` | Your public address, only if the profile asks for it |
+| `ip`, `ipv6` | Your public address, only if the profile asks for it. One address is looked up, so a client that sends both only sends that one |
 
 Parameter order, percent-encoding and any fixed parameters also come from the profile.
 

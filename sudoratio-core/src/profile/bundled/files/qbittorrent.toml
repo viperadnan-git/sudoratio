@@ -14,7 +14,7 @@ refresh_on = "torrent_persistent"
 
 [key_generator.algorithm]
 length = 8
-type = "hash_no_leading_zero"
+type = "hash"
 
 [peer_id_generator]
 should_url_encode = false
@@ -32,6 +32,9 @@ version = "3.3.16"
 
 [variant.peer_id_generator.algorithm]
 pattern = "-qB33G0-[A-Za-z0-9_~\\(\\)\\!\\.\\*-]{12}"
+
+[variant.key_generator.algorithm]
+type = "hash_no_leading_zero"
 
 [[variant]]
 version = "4.0.4"
@@ -104,6 +107,15 @@ headers_patch = [
 
 [variant.peer_id_generator.algorithm]
 pattern = "-qB5200-[A-Za-z0-9_~\\(\\)\\!\\.\\*-]{12}"
+
+[[variant]]
+version = "5.2.3"
+headers_patch = [
+    { name = "User-Agent", value = "qBittorrent/5.2.3" },
+]
+
+[variant.peer_id_generator.algorithm]
+pattern = "-qB5230-[A-Za-z0-9_~\\(\\)\\!\\.\\*-]{12}"
 
 [[variant]]
 version = "5.3.1"

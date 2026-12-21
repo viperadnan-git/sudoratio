@@ -48,7 +48,7 @@ Moving a torrent between presets that resolve to different clients is rejected, 
 
 A client is one TOML file: base fields plus `[[variant]]` blocks merged over them, giving IDs like `qbittorrent@5.3.1`. Bundled files are in `sudoratio-core/src/profile/bundled/files` and registered in `bundled/mod.rs`.
 
-Users can add a file for a bundled client that contains only new variants. These inherit the bundled base fields.
+The base describes current versions, and older variants override it. Users can add a file for a bundled client that contains only new variants. These inherit the bundled base fields.
 
 Peer IDs are exactly 20 raw bytes (`PeerId`), not text, because some clients use bytes above `0x7F`. Announces and handshakes use the same one.
 
