@@ -66,11 +66,10 @@ export function TorrentDetailSheet({ infoHash, onClose }: Props) {
     <Drawer
       autoFocus
       direction={wide ? "right" : "bottom"}
-      handleOnly={wide}
       open={!!infoHash}
       onOpenChange={(v) => !v && onClose()}
     >
-      <DrawerContent>
+      <DrawerContent partial>
         {shown && (
           <TorrentDetail key={shown} infoHash={shown} onClose={onClose} />
         )}

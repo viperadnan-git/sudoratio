@@ -2,16 +2,28 @@ import * as React from "react";
 import { Drawer as DrawerPrimitive } from "vaul";
 import { cn } from "@/lib/utils";
 
-const InsideDrawer = React.createContext(false);
+/** The drawer around, with `close` unless it can't be dismissed. */
+const InsideDrawer = React.createContext<{ close?: () => void } | null>(null);
 
 function Drawer({
+  onOpenChange,
+  dismissible = true,
   ...props
 }: React.ComponentProps<typeof DrawerPrimitive.Root>) {
   // A nested drawer must leave the page's scroll lock to the one under it.
-  const nested = React.useContext(InsideDrawer);
+  const nested = React.useContext(InsideDrawer) !== null;
+  const close = dismissible ? () => onOpenChange?.(false) : undefined;
   return (
-    <InsideDrawer value={true}>
-      <DrawerPrimitive.Root data-slot="drawer" nested={nested} {...props} />
+    <InsideDrawer value={{ close }}>
+      <DrawerPrimitive.Root
+        data-slot="drawer"
+        nested={nested}
+        onOpenChange={onOpenChange}
+        dismissible={dismissible}
+        // Vaul drops a drag that began as a scroll or sideways; `useSheetDrag` does it all.
+        handleOnly
+        {...props}
+      />
     </InsideDrawer>
   );
 }
@@ -50,24 +62,139 @@ function DrawerOverlay({
   );
 }
 
-/** Draggable bottom sheet, or a floating side panel with `direction="right"`. */
+/** Whether nothing between the touched element and the drawer can scroll up. */
+function atTop(target: Element, drawer: Element) {
+  for (let el: Element | null = target; el && el !== drawer; ) {
+    if (el.scrollTop > 0) return false;
+    el = el.parentElement;
+  }
+  return true;
+}
+
+const SETTLE = "0.5s cubic-bezier(0.32, 0.72, 0, 1)";
+
+function settle(drawer: HTMLElement, expand: boolean) {
+  if (expand) delete drawer.dataset.partial;
+  drawer.style.transition = `transform ${SETTLE}, translate ${SETTLE}`;
+  drawer.style.transform = "translate3d(0, 0, 0)";
+}
+
+/**
+ * Touch dragging for bottom sheets. A partly open sheet follows the finger both ways; an
+ * open one scrolls, and follows the finger down once its content is at the top.
+ */
+function useSheetDrag() {
+  const close = React.useContext(InsideDrawer)?.close;
+  const drag = React.useRef<{
+    /** Where the finger last was before the sheet could follow it. */
+    x: number;
+    y: number;
+    touchedAt: number;
+    /** How far up the sheet can go. */
+    room: number;
+    start: { y: number; time: number } | null;
+    distance: number;
+  } | null>(null);
+
+  const end = (e: React.TouchEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    const drawer = e.currentTarget;
+    drag.current = null;
+    delete drawer.dataset.dragged;
+    if (!d?.start) return;
+    const speed = d.distance / (e.timeStamp - d.start.time);
+    const lifted = e.type === "touchend";
+    // A flick that mostly scrolled must not close it.
+    const flicked = speed > 0.4 && d.distance > d.y - d.touchedAt;
+    if (lifted && (flicked || d.distance > drawer.offsetHeight / 4)) {
+      return close?.();
+    }
+    settle(drawer, lifted && d.distance < -d.room / 8);
+  };
+
+  return {
+    onTouchStart: (e: React.TouchEvent<HTMLDivElement>) => {
+      const drawer = e.currentTarget;
+      const target = e.target as Element;
+      const allowed =
+        close &&
+        e.touches.length === 1 &&
+        drawer.dataset.vaulDrawerDirection === "bottom" &&
+        // React also reports touches in dialogs opened from this drawer.
+        drawer.contains(target) &&
+        !target.closest("[data-vaul-no-drag], select") &&
+        !window.getSelection()?.toString();
+      if (!allowed) return end(e);
+      const { clientX: x, clientY: y } = e.touches[0];
+      const partial = drawer.dataset.partial !== undefined;
+      const room = partial
+        ? drawer.getBoundingClientRect().bottom - window.innerHeight
+        : 0;
+      drag.current = { x, y, touchedAt: y, room, start: null, distance: 0 };
+    },
+    onTouchMove: (e: React.TouchEvent<HTMLDivElement>) => {
+      const d = drag.current;
+      const drawer = e.currentTarget;
+      if (!d) return;
+      const { clientX: x, clientY: y } = e.touches[0];
+      if (!d.start) {
+        const moved = d.room ? Math.abs(y - d.y) : y - d.y;
+        if (moved < 0 || !atTop(e.target as Element, drawer)) {
+          d.x = x;
+          d.y = y;
+        } else if (moved > 10 && moved > Math.abs(x - d.x)) {
+          d.start = { y, time: e.timeStamp };
+          drawer.dataset.dragged = "";
+        }
+        return;
+      }
+      d.distance = Math.max(-d.room, y - d.start.y);
+      drawer.style.transition = "none";
+      drawer.style.transform = `translate3d(0, ${d.distance}px, 0)`;
+    },
+    onTouchEnd: end,
+    onTouchCancel: end,
+  };
+}
+
+/**
+ * Draggable bottom sheet, or a floating side panel with `direction="right"`. A `partial`
+ * sheet opens partway and goes full height when dragged up.
+ */
 function DrawerContent({
   className,
   children,
+  partial,
   ...props
-}: React.ComponentProps<typeof DrawerPrimitive.Content>) {
+}: React.ComponentProps<typeof DrawerPrimitive.Content> & {
+  partial?: boolean;
+}) {
+  const sheetDrag = useSheetDrag();
+  // A wheel or the Tab key can't drag the sheet, but must reach what is below the screen.
+  const expand = (e: React.SyntheticEvent<HTMLDivElement>) => {
+    const drawer = e.currentTarget;
+    if (drawer.dataset.partial !== undefined) settle(drawer, true);
+  };
   return (
     <DrawerPortal data-slot="drawer-portal">
       <DrawerOverlay />
       <DrawerPrimitive.Content
         data-slot="drawer-content"
+        data-partial={partial ? "" : undefined}
         className={cn(
           "group/drawer-content fixed z-50 flex flex-col overflow-hidden panel text-sm text-popover-foreground outline-none",
           "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:h-[92svh] data-[vaul-drawer-direction=bottom]:rounded-t-3xl",
           // The wider exit clears the gap beside the panel. Hashes and URLs stay selectable.
           "data-[vaul-drawer-direction=right]:inset-y-3 data-[vaul-drawer-direction=right]:right-3 data-[vaul-drawer-direction=right]:w-[min(560px,calc(100%-1.5rem))] data-[vaul-drawer-direction=right]:rounded-3xl data-[vaul-drawer-direction=right]:select-text! data-[vaul-drawer-direction=right]:[--initial-transform:calc(100%+0.75rem)]",
+          // `translate` adds to the `transform` that vaul animates and dragging sets.
+          "data-partial:data-[vaul-drawer-direction=bottom]:translate-y-[34svh]",
+          // What is in a sheet that moves must neither bounce nor scroll.
+          "[&_.overflow-y-auto]:overscroll-none data-[vaul-drawer-direction=bottom]:[&[data-partial]_.overflow-y-auto]:overflow-y-hidden [&[data-dragged]_.overflow-y-auto]:overflow-y-hidden",
           className,
         )}
+        {...sheetDrag}
+        onWheel={expand}
+        onKeyUp={(e) => e.key === "Tab" && expand(e)}
         {...props}
       >
         <div
