@@ -1,90 +1,55 @@
-//! Tracker `key` algorithms used by bundled client profiles.
+//! Tracker `key` generation.
 
 use rand::RngExt;
-use regex::Regex;
 
-use super::codec::expand_charset;
-use super::schema::KeyAlgorithmSpec;
-use crate::error::SudoratioError;
+use super::peer_id::{random_bytes_from, ALPHANUMERIC};
+use super::schema::{Case, KeyRandom, KeySpec};
 
-pub fn apply_key_case(s: &str, key_case: Option<&str>) -> String {
-    match key_case.map(|c| c.to_ascii_lowercase()).as_deref() {
-        Some("upper") => s.to_ascii_uppercase(),
-        Some("lower") => s.to_ascii_lowercase(),
-        Some("none") | None => s.to_string(),
-        _ => s.to_string(),
-    }
-}
-
-fn random_hex_string(len: usize) -> String {
-    const HEX: &[u8] = b"0123456789ABCDEF";
+pub fn generate_key(spec: &KeySpec) -> String {
     let mut rng = rand::rng();
-    (0..len)
-        .map(|_| HEX[rng.random_range(0..HEX.len())] as char)
-        .collect()
-}
-
-/// Random hex digits of fixed length.
-pub fn key_hash(length: usize) -> String {
-    random_hex_string(length)
-}
-
-/// Random hex digits of fixed length, with leading zeros trimmed.
-pub fn key_hash_no_leading_zero(length: usize) -> String {
-    let mut s = random_hex_string(length);
-    s = s.trim_start_matches('0').to_string();
-    if s.is_empty() {
-        s.push('1');
+    let key = match spec.random {
+        KeyRandom::Hex8 => format!("{:08x}", rng.random::<u32>()),
+        KeyRandom::Hex8Trimmed => format!("{:x}", rng.random_range(1..=u32::MAX)),
+        KeyRandom::HexInt31 => format!("{:x}", rng.random_range(1..=i32::MAX)),
+        KeyRandom::Alphanumeric8 => random_bytes_from(ALPHANUMERIC, 8)
+            .into_iter()
+            .map(char::from)
+            .collect(),
+    };
+    match spec.case {
+        Some(Case::Upper) => key.to_ascii_uppercase(),
+        Some(Case::Lower) => key.to_ascii_lowercase(),
+        None => key,
     }
-    s
 }
 
-/// Random integer in `[lower, upper]` rendered as lowercase hex without leading zeros.
-pub fn key_digit_range_hex(lower: i64, upper: i64) -> Result<String, SudoratioError> {
-    if upper < lower {
-        return Err(SudoratioError::PlaceholderBuild(
-            "DIGIT_RANGE key: upper < lower".into(),
-        ));
-    }
-    let mut rng = rand::rng();
-    let v = rng.random_range(lower..=upper);
-    Ok(format!("{v:x}"))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::Renew;
 
-/// Charset regex pattern of the form `[charset]{n}` (e.g. `[A-Z0-9]{8}`).
-pub fn key_from_charset_regex_pattern(pattern: &str) -> Result<String, SudoratioError> {
-    let re = Regex::new(r"^\[(.+)\]\{(\d+)\}$")
-        .map_err(|e| SudoratioError::PlaceholderBuild(e.to_string()))?;
-    let cap = re.captures(pattern.trim()).ok_or_else(|| {
-        SudoratioError::PlaceholderBuild(format!(
-            "REGEX key: unsupported pattern (need [charset]{{n}} like bundled BiglyBT): {pattern}"
-        ))
-    })?;
-    let charset_src = cap.get(1).unwrap().as_str();
-    let n: usize = cap
-        .get(2)
-        .unwrap()
-        .as_str()
-        .parse()
-        .map_err(|_| SudoratioError::PlaceholderBuild("REGEX key: bad {n}".into()))?;
-    let chars = expand_charset(charset_src);
-    if chars.is_empty() || n == 0 {
-        return Err(SudoratioError::PlaceholderBuild(
-            "REGEX key: empty charset or n=0".into(),
-        ));
-    }
-    let mut rng = rand::rng();
-    let s: String = (0..n)
-        .map(|_| chars[rng.random_range(0..chars.len())])
-        .collect();
-    Ok(s)
-}
-
-pub fn generate_key_material(alg: &KeyAlgorithmSpec) -> Result<String, SudoratioError> {
-    match alg {
-        KeyAlgorithmSpec::Hash { length } => Ok(key_hash(*length)),
-        KeyAlgorithmSpec::HashNoLeadingZero { length } => Ok(key_hash_no_leading_zero(*length)),
-        KeyAlgorithmSpec::Regex { pattern } => key_from_charset_regex_pattern(pattern),
-        KeyAlgorithmSpec::DigitRangeHex { lower, upper } => key_digit_range_hex(*lower, *upper),
+    #[test]
+    fn keys_have_the_right_shape() {
+        let key = |random, case| {
+            let renew = Renew::Never;
+            generate_key(&KeySpec {
+                random,
+                case,
+                renew,
+            })
+        };
+        for _ in 0..200 {
+            let k = key(KeyRandom::Hex8, Some(Case::Upper));
+            assert!(k.len() == 8 && k == k.to_uppercase(), "{k}");
+            assert!(u32::from_str_radix(&k, 16).is_ok(), "{k}");
+            for random in [KeyRandom::Hex8Trimmed, KeyRandom::HexInt31] {
+                let k = key(random, None);
+                assert!(!k.starts_with('0') && k.len() <= 8, "{k}");
+            }
+            let k = key(KeyRandom::HexInt31, None);
+            assert!(i32::from_str_radix(&k, 16).is_ok(), "{k}");
+            let k = key(KeyRandom::Alphanumeric8, None);
+            assert!(k.len() == 8 && k.bytes().all(|b| b.is_ascii_alphanumeric()));
+        }
     }
 }

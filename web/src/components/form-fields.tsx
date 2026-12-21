@@ -22,7 +22,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
-import { clientLabel, clientName, groupByClient } from "@/lib/clients";
+import { clientLabel, groupByClient } from "@/lib/clients";
 import { useFieldContext } from "@/lib/form-contexts";
 import { isHexColor, PRESET_SWATCHES } from "@/lib/preset-colors";
 import { useProfiles } from "@/lib/queries";
@@ -341,9 +341,9 @@ export function ClientProfileField() {
           aria-label="Client"
         >
           <option value="">{defaultLabel}</option>
-          {clients.map(({ client }) => (
+          {clients.map(({ client, name }) => (
             <option key={client} value={client}>
-              {clientName(client)}
+              {name}
             </option>
           ))}
         </NativeSelect>

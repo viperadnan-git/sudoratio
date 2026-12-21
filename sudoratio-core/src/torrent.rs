@@ -71,7 +71,7 @@ pub struct ClientProfileSummary {
     /// Variant version (the part after `@`).
     pub version: String,
     pub active: bool,
-    /// Display label. Falls back to `"{client} {version}"`.
+    /// The `name` of the client.
     pub name: String,
     /// `false` for bundled profiles (compiled into the binary, read-only).
     pub editable: bool,

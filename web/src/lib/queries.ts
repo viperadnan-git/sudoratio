@@ -352,22 +352,76 @@ export function useProfiles() {
   });
 }
 
-export interface RegisterClientResponse {
-  client: string;
-  ids: string[];
+const clientPath = (client: string) =>
+  `/api/v1/clients/${encodeURIComponent(client)}`;
+const versionPath = (client: string, version: string) =>
+  `${clientPath(client)}/versions/${encodeURIComponent(version)}`;
+
+export interface ClientVersion {
+  version: string;
+  /** TOML of the version, without its header. */
+  settings: string;
 }
 
-export function useRegisterClient() {
+export type ClientChange =
+  | { type: "create"; toml: string }
+  | { type: "replace"; client: string; toml: string }
+  | { type: "delete"; client: string }
+  | { type: "addVersion"; client: string; body: ClientVersion }
+  | {
+      type: "updateVersion";
+      client: string;
+      version: string;
+      body: ClientVersion;
+    }
+  | { type: "deleteVersion"; client: string; version: string };
+
+function sendClientChange(c: ClientChange) {
+  switch (c.type) {
+    case "create":
+      return api("/api/v1/clients", { method: "POST", body: { toml: c.toml } });
+    case "replace":
+      return api(clientPath(c.client), {
+        method: "PUT",
+        body: { toml: c.toml },
+      });
+    case "delete":
+      return api(clientPath(c.client), { method: "DELETE" });
+    case "addVersion":
+      return api(`${clientPath(c.client)}/versions`, {
+        method: "POST",
+        body: c.body,
+      });
+    case "updateVersion":
+      return api(versionPath(c.client, c.version), {
+        method: "PUT",
+        body: c.body,
+      });
+    case "deleteVersion":
+      return api(versionPath(c.client, c.version), { method: "DELETE" });
+  }
+}
+
+export function useChangeClient() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (toml: string) =>
-      api<RegisterClientResponse>("/api/v1/clients", {
-        method: "POST",
-        body: { toml },
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.profiles }),
+    mutationFn: sendClientChange,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.profiles });
+      qc.invalidateQueries({ queryKey: ["clients"] });
+      // Presets follow a renamed version and drop a deleted one.
+      invalidatePresets(qc);
+    },
   });
 }
+
+export const fetchClientVersion = (client: string, version: string) =>
+  api<
+    ClientVersion & {
+      /** Settings for a new version that inherits from this one. */
+      starter: string;
+    }
+  >(versionPath(client, version));
 
 export function useActivateVariant() {
   const qc = useQueryClient();
@@ -382,28 +436,14 @@ export function useActivateVariant() {
 
 export interface ClientSource {
   client: string;
-  editable: boolean;
   toml: string;
 }
 
 export const clientSourceQuery = (client: string) =>
   queryOptions({
     queryKey: ["clients", client, "source"],
-    queryFn: () =>
-      api<ClientSource>(`/api/v1/clients/${encodeURIComponent(client)}/source`),
-    staleTime: 60_000,
+    queryFn: () => api<ClientSource>(`${clientPath(client)}/source`),
   });
 
 export const useClientSource = (client: string | null) =>
   useQuery({ ...clientSourceQuery(client ?? ""), enabled: !!client });
-
-export function useDeleteClient() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (client: string) =>
-      api(`/api/v1/clients/${encodeURIComponent(client)}`, {
-        method: "DELETE",
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.profiles }),
-  });
-}

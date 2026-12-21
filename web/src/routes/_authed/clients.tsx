@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Check, ChevronDown, Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { CodeEditor } from "@/components/code-editor";
 import { DiscardDialog } from "@/components/discard-dialog";
 import { PageHeader } from "@/components/page-header";
 import { SaveConfirmDialog } from "@/components/save-confirm-dialog";
@@ -35,23 +36,30 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select";
 import { useLast } from "@/hooks/use-last";
 import { errorMessage } from "@/lib/api";
 import {
   type Client,
   clientLabel,
-  clientName,
+  copyOfClient,
   groupByClient,
+  renumber,
 } from "@/lib/clients";
 import {
+  type ClientChange,
   clientSourceQuery,
+  fetchClientVersion,
   useActivateVariant,
+  useChangeClient,
   useClientSource,
-  useDeleteClient,
   useProfiles,
-  useRegisterClient,
 } from "@/lib/queries";
 import type { ClientProfileSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -60,13 +68,32 @@ export const Route = createFileRoute("/_authed/clients")({
   component: ClientsPage,
 });
 
-type EditorMode = "create" | "clone" | "edit" | "extend";
 interface EditorTarget {
-  mode: EditorMode;
-  initialToml: string;
-  /** The client being cloned, edited or extended. */
-  client?: string;
+  title: string;
+  description: string;
+  submit: string;
+  toml: string;
+  /** Set when editing one version instead of a whole client file. */
+  version?: {
+    initial: string;
+    /** For a new version: what it can start from. `toml` inherits from `current`. */
+    base?: {
+      current: string;
+      options: string[];
+      load: (version: string) => Promise<string>;
+    };
+  };
+  change: (toml: string, version: string) => ClientChange;
 }
+
+interface DeleteTarget {
+  client: Client;
+  /** Without it, the whole client goes. */
+  version?: ClientProfileSummary;
+}
+
+const FILE_HINT =
+  "Each [version] block is one version. It can inherit from another and set only what differs.";
 
 /* ──────────────────────────── page ──────────────────────────── */
 
@@ -77,10 +104,8 @@ function ClientsPage() {
 
   const [pendingActivate, setPendingActivate] =
     useState<ClientProfileSummary | null>(null);
-  const [pendingDeleteClient, setPendingDeleteClient] = useState<Client | null>(
-    null,
-  );
-  const [viewingClient, setViewingClient] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
+  const [viewingClient, setViewingClient] = useState<Client | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
 
   // Undefined until the user picks: the active client starts open. Null means collapsed.
@@ -93,32 +118,11 @@ function ClientsPage() {
   const lastSelected = useLast(selectedClient ?? null);
   const shown = clients.find((c) => c.client === lastSelected) ?? clients[0];
 
-  const onCloneFromSource = (client: string, source: string) =>
-    setEditorTarget({
-      mode: "clone",
-      initialToml: source,
-      client,
-    });
-  const onEditFromSource = (client: string, source: string) =>
-    setEditorTarget({
-      mode: "edit",
-      initialToml: source,
-      client,
-    });
-  const onExtendBundled = (client: string) =>
-    setEditorTarget({
-      mode: "extend",
-      initialToml: extensionTemplate(client),
-      client,
-    });
-
   const variantsProps = {
     onActivate: setPendingActivate,
     onView: setViewingClient,
-    onClone: onCloneFromSource,
-    onEdit: onEditFromSource,
-    onExtend: onExtendBundled,
-    onDeleteClient: setPendingDeleteClient,
+    onOpenEditor: setEditorTarget,
+    onDelete: setDeleting,
   };
 
   return (
@@ -143,8 +147,11 @@ function ClientsPage() {
           variant="outline"
           onClick={() =>
             setEditorTarget({
-              mode: "create",
-              initialToml: TEMPLATE_TOML,
+              title: "New client",
+              description: FILE_HINT,
+              submit: "Create client",
+              toml: TEMPLATE_TOML,
+              change: (toml) => ({ type: "create", toml }),
             })
           }
         >
@@ -198,9 +205,9 @@ function ClientsPage() {
           {shown && (
             <Card className="sticky top-24 hidden md:flex">
               <CardHeader>
-                <CardTitle>{clientName(shown.client)}</CardTitle>
+                <CardTitle>{shown.name}</CardTitle>
                 <CardAction>
-                  <Badge>{originLabel(shown)}</Badge>
+                  <Badge>{shown.hasBundled ? "Built in" : "Yours"}</Badge>
                 </CardAction>
               </CardHeader>
               <ClientVariants
@@ -219,17 +226,10 @@ function ClientsPage() {
         current={active}
         onClose={() => setPendingActivate(null)}
       />
-      <DeleteDialog
-        target={pendingDeleteClient}
-        onClose={() => setPendingDeleteClient(null)}
-      />
+      <DeleteDialog target={deleting} onClose={() => setDeleting(null)} />
       <ViewSourceDialog
         client={viewingClient}
         onClose={() => setViewingClient(null)}
-        onClone={(source) => {
-          if (viewingClient) onCloneFromSource(viewingClient, source);
-          setViewingClient(null);
-        }}
       />
       <EditorDialog
         target={editorTarget}
@@ -241,9 +241,12 @@ function ClientsPage() {
 
 /* ───────────────────────── client list ───────────────────────── */
 
-function originLabel(c: Client): string {
-  if (!c.editable) return "Built in";
-  return c.hasBundled ? "Built in, extended" : "Yours";
+function versionCount(c: Client): string {
+  const total = c.variants.length;
+  const count = `${total} ${total === 1 ? "version" : "versions"}`;
+  const yours = c.variants.filter((v) => v.editable).length;
+  if (!yours) return count;
+  return c.hasBundled ? `${count}, ${yours} yours` : `${count}, yours`;
 }
 
 /** `shown` marks the client in the panel beside the list, which phones don't have. */
@@ -257,12 +260,9 @@ function ClientButton({ c, shown }: { c: Client; shown: boolean }) {
       )}
     >
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium">
-          {clientName(c.client)}
-        </span>
+        <span className="block truncate font-medium">{c.name}</span>
         <span className="text-xs text-muted-foreground tabular-nums">
-          {c.variants.length} {c.variants.length === 1 ? "version" : "versions"}
-          {c.editable && `, ${originLabel(c).toLowerCase()}`}
+          {versionCount(c)}
         </span>
       </span>
       {activeVariant && (
@@ -284,76 +284,130 @@ function ClientVariants({
   className,
   onActivate,
   onView,
-  onClone,
-  onEdit,
-  onExtend,
-  onDeleteClient,
+  onOpenEditor,
+  onDelete,
 }: {
   c: Client;
   /** Applied to the version list. */
   className?: string;
   onActivate: (p: ClientProfileSummary) => void;
-  onView: (client: string) => void;
-  onClone: (client: string, source: string) => void;
-  onEdit: (client: string, source: string) => void;
-  onExtend: (client: string) => void;
-  onDeleteClient: (c: Client) => void;
+  onView: (c: Client) => void;
+  onOpenEditor: (target: EditorTarget) => void;
+  onDelete: (target: DeleteTarget) => void;
 }) {
   const qc = useQueryClient();
   const [loading, setLoading] = useState(false);
-  const withSource = async (use: (client: string, source: string) => void) => {
+  const { name } = c;
+  const latest = c.variants[0];
+
+  const openWith = async (load: () => Promise<EditorTarget>) => {
     setLoading(true);
     try {
-      const { toml } = await qc.fetchQuery(clientSourceQuery(c.client));
-      use(c.client, toml);
+      onOpenEditor(await load());
     } catch (e) {
       toast.error(errorMessage(e, "Could not load the client"));
     } finally {
       setLoading(false);
     }
   };
+  const source = async () =>
+    (await qc.fetchQuery(clientSourceQuery(c.client))).toml;
+
+  const starterFor = async (version: string) =>
+    (await fetchClientVersion(c.client, version)).starter;
+
+  const addVersion = () =>
+    openWith(async () => ({
+      title: `Add a version to ${name}`,
+      description:
+        "Set what differs from the version it starts from. Check the User-Agent and peer ID.",
+      submit: "Add version",
+      toml: await starterFor(latest.version),
+      version: {
+        initial: "",
+        base: {
+          current: latest.version,
+          options: c.variants.map((v) => v.version),
+          load: starterFor,
+        },
+      },
+      change: (toml, version) => ({
+        type: "addVersion",
+        client: c.client,
+        body: { version, settings: toml },
+      }),
+    }));
+  const editVersion = (p: ClientProfileSummary) =>
+    openWith(async () => ({
+      title: `Edit ${clientLabel(p)}`,
+      description: "Anything you leave out comes from the version it inherits.",
+      submit: "Save version",
+      toml: (await fetchClientVersion(c.client, p.version)).settings,
+      version: { initial: p.version },
+      change: (toml, version) => ({
+        type: "updateVersion",
+        client: c.client,
+        version: p.version,
+        body: { version, settings: toml },
+      }),
+    }));
+  const editFile = () =>
+    openWith(async () => ({
+      title: `Edit ${name}`,
+      description: FILE_HINT,
+      submit: "Save client",
+      toml: await source(),
+      change: (toml) => ({ type: "replace", client: c.client, toml }),
+    }));
+  const duplicate = () =>
+    openWith(async () => ({
+      title: `Duplicate ${name}`,
+      description: "Makes a separate client of your own. Give it a name.",
+      submit: "Create client",
+      toml: copyOfClient(c.client, await source()),
+      change: (toml) => ({ type: "create", toml }),
+    }));
 
   return (
     <>
       <CardContent className="flex flex-wrap gap-2 pb-4 md:pb-0">
-        {c.hasBundled && (
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => onExtend(c.client)}
-          >
-            <Plus /> Add version
-          </Button>
-        )}
-        <Button size="sm" variant="secondary" onClick={() => onView(c.client)}>
-          View source
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={addVersion}
+          disabled={loading}
+        >
+          <Plus /> Add version
         </Button>
-        {c.editable ? (
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => withSource(onEdit)}
-              disabled={loading}
-            >
-              <Pencil /> Edit
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              onClick={() => onDeleteClient(c)}
-            >
-              <Trash2 /> Delete
-            </Button>
-          </>
+        {c.hasBundled ? (
+          <Button size="sm" variant="secondary" onClick={() => onView(c)}>
+            View source
+          </Button>
         ) : (
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => withSource(onClone)}
+            onClick={editFile}
             disabled={loading}
           >
-            <Copy /> Duplicate
+            Edit source
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={duplicate}
+          disabled={loading}
+        >
+          <Copy /> Duplicate
+        </Button>
+        {!c.hasBundled && (
+          <Button
+            size="sm"
+            variant="destructive"
+            onClick={() => onDelete({ client: c })}
+          >
+            <Trash2 /> Delete
           </Button>
         )}
       </CardContent>
@@ -371,6 +425,29 @@ function ClientVariants({
                 </span>
               )}
             </span>
+            {p.editable && (
+              <span className="flex">
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`Edit ${p.version}`}
+                  title="Edit"
+                  onClick={() => editVersion(p)}
+                  disabled={loading}
+                >
+                  <Pencil />
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`Delete ${p.version}`}
+                  title="Delete"
+                  onClick={() => onDelete({ client: c, version: p })}
+                >
+                  <Trash2 />
+                </Button>
+              </span>
+            )}
             {p.active ? (
               <Badge variant="success">
                 <Check aria-hidden="true" /> Active
@@ -432,18 +509,32 @@ function DeleteDialog({
   target,
   onClose,
 }: {
-  target: Client | null;
+  target: DeleteTarget | null;
   onClose: () => void;
 }) {
-  const del = useDeleteClient();
+  const change = useChangeClient();
   const shown = useLast(target);
+  if (!shown) return null;
+  const { client, version } = shown;
+  const name = version ? clientLabel(version) : client.name;
+  const isLast = version && !client.hasBundled && client.variants.length === 1;
+  const active = version
+    ? version.active
+    : client.variants.some((v) => v.active);
   const onConfirm = async () => {
-    if (!target) return;
     try {
-      await del.mutateAsync(target.client);
-      toast.success(`Deleted ${clientName(target.client)}`);
+      await change.mutateAsync(
+        version
+          ? {
+              type: "deleteVersion",
+              client: client.client,
+              version: version.version,
+            }
+          : { type: "delete", client: client.client },
+      );
+      toast.success(`${name} deleted`);
     } catch (e) {
-      toast.error(errorMessage(e, "Could not delete the client"));
+      toast.error(errorMessage(e, `Could not delete ${name}`));
     } finally {
       onClose();
     }
@@ -452,11 +543,12 @@ function DeleteDialog({
     <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Delete {shown && clientName(shown.client)}?</DialogTitle>
+          <DialogTitle>Delete {name}?</DialogTitle>
           <DialogDescription>
-            {shown?.hasBundled
-              ? "Removes the versions you added. Built-in versions stay. This cannot be undone."
-              : `Removes ${shown?.variants.length === 1 ? "its version" : `all ${shown?.variants.length ?? 0} versions`}. This cannot be undone.`}
+            {isLast && "This is its only version, so the client goes too. "}
+            {active && "It is active now, so the default client takes over. "}
+            Presets that use it switch to the active client. This cannot be
+            undone.
           </DialogDescription>
         </DialogHeader>
 
@@ -465,7 +557,7 @@ function DeleteDialog({
             type="button"
             variant="ghost"
             onClick={onClose}
-            disabled={del.isPending}
+            disabled={change.isPending}
           >
             Cancel
           </Button>
@@ -473,9 +565,13 @@ function DeleteDialog({
             type="button"
             variant="destructive"
             onClick={onConfirm}
-            disabled={del.isPending}
+            disabled={change.isPending}
           >
-            {del.isPending ? "Deleting…" : "Delete client"}
+            {change.isPending
+              ? "Deleting…"
+              : version
+                ? "Delete version"
+                : "Delete client"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -486,40 +582,34 @@ function DeleteDialog({
 function ViewSourceDialog({
   client,
   onClose,
-  onClone,
 }: {
-  client: string | null;
+  client: Client | null;
   onClose: () => void;
-  onClone: (source: string) => void;
 }) {
   const shown = useLast(client);
-  const q = useClientSource(shown);
+  const q = useClientSource(shown?.client ?? null);
   return (
     <Dialog open={!!client} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{shown && clientName(shown)}</DialogTitle>
+          <DialogTitle>{shown?.name}</DialogTitle>
           <DialogDescription>
-            {q.data?.editable
-              ? "Your client definition."
-              : "Built in and read-only. Duplicate it to make your own."}
+            Built in and read-only. Add a version to change what differs, or
+            duplicate the client to change everything.
           </DialogDescription>
         </DialogHeader>
-        <div className="rounded-2xl bg-muted">
-          <pre className="max-h-[60svh] overflow-y-auto overscroll-contain scroll-fade p-4 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap">
-            {q.isLoading ? "Loading…" : (q.data?.toml ?? "")}
-          </pre>
-        </div>
+        <CodeEditor
+          aria-label="Client definition"
+          value={
+            q.isError
+              ? `# ${errorMessage(q.error, "Could not load the client")}`
+              : (q.data?.toml ?? "# Loading…")
+          }
+          className="h-[60svh]"
+        />
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="secondary" onClick={onClose}>
             Close
-          </Button>
-          <Button
-            type="button"
-            onClick={() => q.data && onClone(q.data.toml)}
-            disabled={!q.data}
-          >
-            <Copy /> Duplicate
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -534,27 +624,59 @@ function EditorDialog({
   target: EditorTarget | null;
   onClose: () => void;
 }) {
-  const register = useRegisterClient();
+  const change = useChangeClient();
   const shown = useLast(target);
-  const [toml, setToml] = useState("");
-  const [confirming, setConfirming] = useState(false);
+  const [version, setVersion] = useState("");
+  // Null until edited: a copied User-Agent follows the version number until then.
+  const [edited, setEdited] = useState<string | null>(null);
+  // The version picked to start from, once it differs from the first one offered.
+  const [picked, setPicked] = useState<{ version: string; toml: string }>();
+  const [loadingBase, setLoadingBase] = useState(false);
+  // Waits for an answer: closing, or the version to start from instead.
+  const [discarding, setDiscarding] = useState<{ base?: string } | null>(null);
 
+  const { reset } = change;
   useEffect(() => {
-    if (target) setToml(target.initialToml);
-  }, [target]);
+    if (!target) return;
+    setVersion(target.version?.initial ?? "");
+    setEdited(null);
+    setPicked(undefined);
+    reset();
+  }, [target, reset]);
 
   if (!shown) return null;
-  const dirty = toml !== shown.initialToml;
-  const askFirst = () => !register.isPending && setConfirming(true);
-  const copy = editorCopy(shown);
+  const base = shown.version?.base;
+  const copiedFrom = picked?.version ?? base?.current;
+  const original = picked?.toml ?? shown.toml;
+  const number = version.trim();
+  const toml =
+    edited ??
+    (copiedFrom && number ? renumber(original, copiedFrom, number) : original);
+  const dirty =
+    (edited !== null && edited !== original) ||
+    version !== (shown.version?.initial ?? "");
+  const askFirst = () => !change.isPending && setDiscarding({});
+  const startFrom = async (version: string) => {
+    if (!base) return;
+    setLoadingBase(true);
+    try {
+      setPicked({ version, toml: await base.load(version) });
+      setEdited(null);
+      reset();
+    } catch (e) {
+      toast.error(errorMessage(e, `Could not load ${version}`));
+    } finally {
+      setLoadingBase(false);
+    }
+  };
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const out = await register.mutateAsync(toml);
-      toast.success(`${clientName(out.client)} saved`);
+      await change.mutateAsync(shown.change(toml, number));
+      toast.success("Saved");
       onClose();
-    } catch (err) {
-      toast.error(errorMessage(err, "Could not save the client"));
+    } catch {
+      // Shown under the editor.
     }
   };
 
@@ -562,45 +684,109 @@ function EditorDialog({
     <Dialog
       open={!!target}
       onOpenChange={(v) => !v && onClose()}
-      dismissible={!dirty && !register.isPending}
+      dismissible={!dirty && !change.isPending}
       onBlockedClose={askFirst}
     >
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{copy.title}</DialogTitle>
-          <DialogDescription>{copy.description}</DialogDescription>
+          <DialogTitle>{shown.title}</DialogTitle>
+          <DialogDescription>{shown.description}</DialogDescription>
         </DialogHeader>
         <form onSubmit={onSubmit} className="grid gap-4">
-          <Label htmlFor="toml">Definition (TOML)</Label>
-          <Textarea
-            id="toml"
-            data-vaul-no-drag
-            value={toml}
-            onChange={(e) => setToml(e.target.value)}
-            spellCheck={false}
-            className="-mt-2 h-[50dvh] field-sizing-fixed resize-none rounded-2xl p-4 font-mono leading-relaxed md:text-xs"
-          />
+          {shown.version && (
+            <div className="flex gap-3">
+              <div className="grid flex-1 gap-2 sm:max-w-48">
+                <Label htmlFor="version">Version</Label>
+                <Input
+                  id="version"
+                  value={version}
+                  onChange={(e) => setVersion(e.target.value)}
+                  placeholder={copiedFrom}
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  className="tabular-nums"
+                />
+              </div>
+              {base && (
+                <div className="grid flex-1 gap-2 sm:max-w-48">
+                  <Label htmlFor="base">Start from</Label>
+                  <NativeSelect
+                    id="base"
+                    value={copiedFrom}
+                    disabled={loadingBase || change.isPending}
+                    onChange={(e) => {
+                      const next = e.currentTarget.value;
+                      if (edited !== null && edited !== original)
+                        setDiscarding({ base: next });
+                      else startFrom(next);
+                    }}
+                    className="w-full tabular-nums"
+                  >
+                    {base.options.map((v) => (
+                      <NativeSelectOption key={v} value={v}>
+                        {v}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="grid gap-2">
+            <Label htmlFor="toml">
+              {shown.version ? "Settings (TOML)" : "Definition (TOML)"}
+            </Label>
+            <CodeEditor
+              id="toml"
+              value={toml}
+              onChange={setEdited}
+              aria-invalid={change.isError}
+              aria-describedby={change.isError ? "toml-error" : undefined}
+              className={shown.version ? "h-[34dvh]" : "h-[50dvh]"}
+            />
+          </div>
+          {change.isError && (
+            <FieldError
+              id="toml-error"
+              className="max-h-32 overflow-auto wrap-anywhere"
+            >
+              {errorMessage(change.error, "Could not save")}
+            </FieldError>
+          )}
           <DialogFooter>
             <Button
               type="button"
               variant="ghost"
-              disabled={register.isPending}
+              disabled={change.isPending}
               onClick={dirty ? askFirst : onClose}
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={register.isPending || !toml}>
-              {register.isPending ? "Saving…" : copy.submit}
+            <Button
+              type="submit"
+              disabled={
+                change.isPending ||
+                loadingBase ||
+                (shown.version ? !number : !toml.trim())
+              }
+            >
+              {change.isPending ? "Saving…" : shown.submit}
             </Button>
           </DialogFooter>
         </form>
         <DiscardDialog
-          open={confirming}
-          description="This definition has edits that are not saved."
-          onKeep={() => setConfirming(false)}
+          open={!!discarding}
+          description={
+            discarding?.base
+              ? `Starting from ${discarding.base} replaces the settings you edited.`
+              : "Your edits are not saved."
+          }
+          onKeep={() => setDiscarding(null)}
           onDiscard={() => {
-            setConfirming(false);
-            onClose();
+            setDiscarding(null);
+            if (discarding?.base) startFrom(discarding.base);
+            else onClose();
           }}
         />
       </DialogContent>
@@ -608,76 +794,23 @@ function EditorDialog({
   );
 }
 
-function editorCopy(target: EditorTarget): {
-  title: string;
-  description: string;
-  submit: string;
-} {
-  const name = clientName(target.client ?? "");
-  switch (target.mode) {
-    case "create":
-      return {
-        title: "New client",
-        description:
-          "Set a client name and at least one [[variant]] block, one per version.",
-        submit: "Create client",
-      };
-    case "clone":
-      return {
-        title: `Duplicate ${name}`,
-        description: "Change the client name before saving.",
-        submit: "Create client",
-      };
-    case "edit":
-      return {
-        title: `Edit ${name}`,
-        description: "Keep the client name to overwrite this definition.",
-        submit: "Save changes",
-      };
-    case "extend":
-      return {
-        title: `Add a version to ${name}`,
-        description:
-          "Write only [[variant]] blocks. Everything else comes from the built-in client.",
-        submit: "Add version",
-      };
-  }
-}
-
-function extensionTemplate(client: string): string {
-  return `# Extension overlay on bundled ${client}.
-# Only [[variant]] blocks; base config is inherited from the bundled doc.
-client = "${client}"
-
-[[variant]]
-version = "x.y.z"
-headers_patch = [{ name = "User-Agent", value = "${client}/x.y.z" }]
-# Override only what changed in this version (e.g. version-encoded prefix).
-# peer_id_generator.algorithm.pattern = "-XX1000-[A-Za-z0-9]{12}"
-`;
-}
-
 const TEMPLATE_TOML = `client = "my-client"
-display_name = "My client"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}&numwant={numwant}&compact=1"
+name = "My client"
+
+[version."1.0.0"]
+user_agent = "my-client/1.0.0"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}&numwant={numwant}&key={key}&compact=1"
 numwant = 200
-numwant_on_stop = 0
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept-Encoding: gzip",
+]
+peer_id = { prefix = "-MC1000-", random = "alphanumeric", renew = "on_stop" }
+key = { random = "hex8", case = "upper", renew = "never" }
+url_encoding = { unreserved = "-._~", hex = "lower" }
 
-request_headers = [{ name = "User-Agent", value = "my-client/1.0.0" }]
-
-[peer_id_generator]
-algorithm = { type = "regex", pattern = "-MC1000-[A-Za-z0-9]{12}" }
-refresh_on = "torrent_volatile"
-
-[url_encoder]
-encoding_exclusion_pattern = "[A-Za-z0-9_~()!.*-]"
-encoded_hex_case = "lower"
-
-[[variant]]
-version = "1.0.0"
-
-[[variant]]
-version = "1.1.0"
-headers_patch = [{ name = "User-Agent", value = "my-client/1.1.0" }]
-peer_id_generator.algorithm.pattern = "-MC1100-[A-Za-z0-9]{12}"
+[version."1.1.0"]
+inherits = "1.0.0"
+user_agent = "my-client/1.1.0"
+peer_id.prefix = "-MC1100-"
 `;

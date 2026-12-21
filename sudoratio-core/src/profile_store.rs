@@ -10,15 +10,15 @@ pub(crate) fn dir_for(data_dir: &Path) -> PathBuf {
     data_dir.join(SUBDIR)
 }
 
-fn validate_client(client: &str) -> Result<()> {
+pub(crate) fn validate_client(client: &str) -> Result<()> {
     if client.is_empty() {
-        anyhow::bail!("client name is empty");
+        anyhow::bail!("`client` can't be empty");
     }
     if !client
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     {
-        anyhow::bail!("client name {client:?} contains characters outside [A-Za-z0-9._-]");
+        anyhow::bail!("The client name {client:?} can only have letters, digits, dots, hyphens and underscores");
     }
     Ok(())
 }

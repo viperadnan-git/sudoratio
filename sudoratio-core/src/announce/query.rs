@@ -8,9 +8,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::error::SudoratioError;
-use crate::profile::codec::{
-    compile_url_encoder_exclusion, url_encode_query_bytes, url_encode_query_component,
-};
+use crate::profile::codec::url_encode;
 use crate::profile::{ClientProfileSpec, PeerId};
 use crate::torrent::{AnnounceEvent, AnnounceRequestParams};
 
@@ -50,12 +48,6 @@ fn re_tracker_id_q() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{trackerid\}").expect("TRACKER_ID_Q_PTRN"))
 }
 
-/// Bytes that can be sent as they are when a profile does not encode the peer id.
-fn re_ascii() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"[\x21-\x7e]").expect("ASCII"))
-}
-
 /// Match `{...}` placeholders (no nested `}` allowed inside).
 fn re_placeholder() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -83,17 +75,8 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     let params = &input.params;
     let public_ip = input.public_ip;
     let event = params.event;
-    let exclusion = compile_url_encoder_exclusion(&client.url_encoder.encoding_exclusion_pattern)?;
-    let hex_upper = client
-        .url_encoder
-        .encoded_hex_case
-        .eq_ignore_ascii_case("upper");
-    let ih_enc = url_encode_query_bytes(info_hash, &exclusion, hex_upper);
-    let peer_enc = if client.peer_id_generator.should_url_encode {
-        url_encode_query_bytes(peer_id, &exclusion, hex_upper)
-    } else {
-        url_encode_query_bytes(peer_id, re_ascii(), hex_upper)
-    };
+    let ih_enc = url_encode(info_hash, &client.url_encoding);
+    let peer_enc = url_encode(peer_id, &client.url_encoding);
     let numwant = match event {
         AnnounceEvent::Stopped => client.numwant_on_stop,
         _ => client.numwant,
@@ -116,7 +99,7 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
             q = q.replace("{ip}", &a.to_string());
         }
         Some(IpAddr::V6(a)) if q.contains("{ipv6}") => {
-            let enc = url_encode_query_component(&a.to_string(), &exclusion, hex_upper);
+            let enc = url_encode(a.to_string().as_bytes(), &client.url_encoding);
             q = q.replace("{ipv6}", &enc);
         }
         _ => {}
@@ -141,20 +124,14 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     if q.contains("{key}") {
         let Some(k) = tracker_key else {
             return Err(SudoratioError::PlaceholderBuild(
-                "query contains {key} but no keyGenerator".into(),
+                "`query` uses {key}, but `key` is missing".into(),
             ));
         };
-        q = q.replace(
-            "{key}",
-            &url_encode_query_component(k, &exclusion, hex_upper),
-        );
+        q = q.replace("{key}", &url_encode(k.as_bytes(), &client.url_encoding));
     }
 
     q = match input.tracker_id {
-        Some(id) => q.replace(
-            "{trackerid}",
-            &url_encode_query_bytes(id, &exclusion, hex_upper),
-        ),
+        Some(id) => q.replace("{trackerid}", &url_encode(id, &client.url_encoding)),
         None => re_tracker_id_q().replace_all(&q, "").into_owned(),
     };
 
@@ -170,8 +147,7 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
 
     if let Some(m) = re_placeholder().find(&q) {
         return Err(SudoratioError::PlaceholderBuild(format!(
-            "unresolved placeholders in query: {} (at {})",
-            q,
+            "`query` has an unknown placeholder: {}",
             m.as_str()
         )));
     }
@@ -183,45 +159,28 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::*;
-    use crate::profile::schema::{
-        ClientProfileSpec, KeyAlgorithmSpec, PeerAlgorithmSpec, PeerIdGenerator, RefreshOnPolicy,
-        UrlEncoderCfg,
-    };
-
-    fn client_spec(
-        query: &str,
-        numwant: i64,
-        numwant_on_stop: i64,
-        encoding_exclusion_pattern: &str,
-        encoded_hex_case: &str,
-        peer_should_encode: bool,
-    ) -> ClientProfileSpec {
-        ClientProfileSpec {
-            id: "test-client".into(),
-            name: None,
-            version: None,
-            query: query.into(),
-            numwant,
-            numwant_on_stop,
-            request_headers: Vec::new(),
-            peer_id_generator: PeerIdGenerator {
-                algorithm: PeerAlgorithmSpec::Regex {
-                    pattern: "-UT1000-[A-Za-z0-9]{12}".into(),
-                },
-                should_url_encode: peer_should_encode,
-                refresh_on: RefreshOnPolicy::Always,
-                refresh_every_secs: None,
-            },
-            url_encoder: UrlEncoderCfg {
-                encoding_exclusion_pattern: encoding_exclusion_pattern.into(),
-                encoded_hex_case: encoded_hex_case.into(),
-            },
-            key_generator: None,
-        }
-    }
+    use crate::profile::{Case, KeyRandom, PeerIdRandom, PeerIdSpec, Renew, UrlEncoding};
 
     fn client_with_query(query: &str) -> ClientProfileSpec {
-        client_spec(query, 50, 0, "[.-]", "lower", true)
+        ClientProfileSpec {
+            id: "test@1".into(),
+            name: "Test".into(),
+            version: "1".into(),
+            query: query.into(),
+            numwant: 10,
+            numwant_on_stop: 50,
+            headers: Vec::new(),
+            peer_id: PeerIdSpec {
+                prefix: b"-UT1000-".into(),
+                random: PeerIdRandom::Alphanumeric,
+                renew: Renew::Never,
+            },
+            key: None,
+            url_encoding: UrlEncoding {
+                unreserved: "-:".into(),
+                hex: Case::Lower,
+            },
+        }
     }
 
     fn run_query(
@@ -265,21 +224,14 @@ mod tests {
 
     #[test]
     fn collapses_repeated_ampersands_and_strips_unfilled_placeholders() {
-        let client = client_spec(
-            "&&uploaded={uploaded}&&&port={port}&&&&left={left}&&&&&",
-            200,
-            0,
-            ".*",
-            "lower",
-            true,
-        );
+        let client = client_with_query("&&uploaded={uploaded}&&&port={port}&&&&left={left}&&&&&");
         let q = run_query(&client, 12345, AnnounceEvent::Started, None).unwrap();
         assert_eq!(q, "uploaded=0&port=12345&left=0");
     }
 
     #[test]
     fn numwant_uses_numwant_on_stop_for_stopped_event() {
-        let client = client_spec("numwant={numwant}", 10, 50, ".*", "lower", true);
+        let client = client_with_query("numwant={numwant}");
         let started = run_query(&client, 1, AnnounceEvent::Started, None).unwrap();
         assert_eq!(started, "numwant=10");
         let stopped = run_query(&client, 1, AnnounceEvent::Stopped, None).unwrap();
@@ -288,7 +240,7 @@ mod tests {
 
     #[test]
     fn ipv4_fills_ip_placeholder_and_strips_ipv6() {
-        let client = client_spec("ipv4={ip}&ipv6={ipv6}", 200, 0, ".*", "lower", true);
+        let client = client_with_query("ipv4={ip}&ipv6={ipv6}");
         let q = run_query(
             &client,
             12,
@@ -304,14 +256,14 @@ mod tests {
         let addr = Ipv6Addr::new(
             0xfd2d, 0x7212, 0x4cd5, 0x2f14, 0xffff, 0xffff, 0xffff, 0xffff,
         );
-        let client = client_spec("ipv4={ip}&ipv6={ipv6}", 200, 0, ".*", "lower", true);
+        let client = client_with_query("ipv4={ip}&ipv6={ipv6}");
         let q = run_query(&client, 12, AnnounceEvent::Started, Some(IpAddr::V6(addr))).unwrap();
         assert_eq!(q, format!("ipv6={addr}"));
     }
 
     #[test]
     fn event_none_yields_empty_query() {
-        let client = client_spec("event={event}", 200, 0, ".*", "lower", true);
+        let client = client_with_query("event={event}");
         let q = run_query(&client, 1, AnnounceEvent::None, None).unwrap();
         assert!(q.is_empty(), "q={q:?}");
     }
@@ -330,28 +282,18 @@ mod tests {
     #[test]
     fn transmission_formats_by_version() {
         let toml = include_str!("../profile/bundled/files/transmission.toml");
-        let specs = crate::profile::parse_client_doc(toml).unwrap().resolve();
-        let exclusion = |s: &ClientProfileSpec| {
-            compile_url_encoder_exclusion(&s.url_encoder.encoding_exclusion_pattern).unwrap()
-        };
-        for s in specs.unwrap() {
-            assert_eq!(
-                url_encode_query_bytes(b"a.b_c~d-(", &exclusion(&s), false),
-                "a.b_c~d-%28",
-                "{}",
-                s.id
-            );
-            let old = s.id.contains("@2.") || s.id.contains("@3.");
-            let case = if old { "lower" } else { "upper" };
-            assert_eq!(s.url_encoder.encoded_hex_case, case, "{}", s.id);
-            let key = s.key_generator.unwrap();
-            assert_eq!(key.key_case.as_deref(), Some(case), "{}", s.id);
-            assert_eq!(
-                matches!(key.algorithm, KeyAlgorithmSpec::DigitRangeHex { .. }),
-                old,
-                "{}",
-                s.id
-            );
+        let doc = crate::profile::parse_client_doc(toml).unwrap();
+        for version in doc.versions.keys() {
+            let s = doc.resolve(version, None).unwrap();
+            let (case, random) = if version.starts_with(['2', '3']) {
+                (Case::Lower, KeyRandom::HexInt31)
+            } else {
+                (Case::Upper, KeyRandom::Hex8)
+            };
+            let key = s.key.unwrap();
+            assert_eq!((key.case, key.random), (Some(case), random), "{version}");
+            assert_eq!(s.url_encoding.hex, case, "{version}");
+            assert_eq!(url_encode(b"a.b_c~d-(", &s.url_encoding), "a.b_c~d-%28");
         }
     }
 }

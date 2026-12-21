@@ -205,8 +205,8 @@ impl Engine {
         } else {
             crate::DEFAULT_ANNOUNCE_PORT
         });
-        let peer_id = self.resolve_announce_peer_id(client, &info_hash_bytes, event)?;
-        let tracker_key = self.resolve_announce_key(client, &info_hash_bytes, event)?;
+        let peer_id = self.announce_peer_id(client, &info_hash_bytes, event);
+        let tracker_key = self.announce_key(client, &info_hash_bytes, event);
         let public_ip = self
             .resolve_tracker_reported_ip_for_query(&client.query)
             .await;

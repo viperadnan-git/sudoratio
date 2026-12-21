@@ -85,7 +85,7 @@ Peers connect on the `--peer-listen` port, which must be reachable through your 
 
 A profile defines how announces are formatted: peer ID, tracker key, query parameters, headers and URL encoding. Profile IDs use the form `client@version`.
 
-The bundled profiles are in [`profile/bundled/files`](sudoratio-core/src/profile/bundled/files). Each file holds a base config and a `[[variant]]` block per version that overrides only what changed. Use them as examples for your own, which you can register with `POST /api/v1/clients`.
+The bundled profiles are in [`profile/bundled/files`](sudoratio-core/src/profile/bundled/files). Each version can inherit from another and set only what changed. Add your own on the Clients page or with the [API](docs/api.md#client-profiles); the [client file reference](docs/configuration.md#client-files) lists every setting.
 
 ## HTTP API
 

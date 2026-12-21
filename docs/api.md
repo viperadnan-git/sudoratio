@@ -41,7 +41,7 @@ The last five endpoints take a list, so one torrent is a list of one:
 They do what they can and answer `200` with the torrents they could not change. An empty list means all went well:
 
 ```json
-{ "failed": [{ "info_hash": "...", "code": "torrent_not_found", "message": "unknown torrent" }] }
+{ "failed": [{ "info_hash": "...", "code": "torrent_not_found", "message": "Torrent not found" }] }
 ```
 
 A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`) and optional `overrides` for `uploaded`, `downloaded`, `left` and `port`. Overrides apply to that request only:
@@ -66,10 +66,17 @@ A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`)
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/clients` | List |
-| `POST` | `/clients` | Register or extend a client: `{"toml": "..."}` |
-| `GET` | `/clients/{client}/source` | Get its TOML |
-| `DELETE` | `/clients/{client}` | Remove the versions you registered; bundled ones stay |
+| `POST` | `/clients` | Create a client: `{"toml": "..."}`. The name must be free |
+| `PUT` | `/clients/{client}` | Replace the file of a client you created: `{"toml": "..."}` |
+| `DELETE` | `/clients/{client}` | Delete the versions you added; bundled ones stay |
+| `GET` | `/clients/{client}/source` | Get its TOML, the bundled file if there is one |
+| `POST` | `/clients/{client}/versions` | Add a version to any client: `{"version": "...", "settings": "..."}` |
+| `GET` | `/clients/{client}/versions/{version}` | Get a version in the same form |
+| `PUT` | `/clients/{client}/versions/{version}` | Change a version you added. Presets follow a new version number |
+| `DELETE` | `/clients/{client}/versions/{version}` | Delete a version you added. Presets that used it go back to the active client |
 | `POST` | `/clients/variants/{id}/activate` | Make `client@version` the active profile until restart |
+
+`settings` is the TOML of one version without its `[version."…"]` header. The [client file reference](configuration.md#client-files) lists every setting. When you get a version, `starter` holds settings for a new version that inherits from it.
 
 ## Server
 

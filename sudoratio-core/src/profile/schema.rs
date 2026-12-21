@@ -1,115 +1,88 @@
-//! Client profile schema (TOML).
-//!
-//! A client profile defines how sudoratio emulates a real BitTorrent client when announcing
-//! to trackers: the announce query template, peer-id and tracker-key generation, URL encoding
-//! rules, and HTTP headers. Native TOML; legacy `.client` JSON is not supported.
+//! What a client file can say, and the resolved profile an announce is built from.
 
 use serde::Deserialize;
 
+/// When a client makes up a new peer ID or key for a torrent. It never shares one between torrents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[derive(Default)]
-pub enum RefreshOnPolicy {
-    #[default]
-    Always,
+pub enum Renew {
     Never,
-    Timed,
-    /// Rotate on a `started` announce, and after `refresh_every_secs` if set. Tracker `key` only.
-    TimedOrAfterStartedAnnounce,
-    /// One value per torrent, kept across announces (with idle eviction for keys).
-    TorrentPersistent,
-    /// One value per torrent, dropped on `stopped`.
-    TorrentVolatile,
+    /// On every `started` announce.
+    OnStart,
+    /// After a `stopped` announce.
+    OnStop,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Case {
+    Lower,
+    Upper,
+}
+
+/// How the rest of the 20 bytes after the peer ID prefix is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerIdRandom {
+    /// Letters and digits.
+    Alphanumeric,
+    /// libtorrent-rasterbar's alphabet: letters, digits and `_~()!.*-`.
+    UrlSafe,
+    /// Any byte except zero.
+    Bytes,
+    /// Base-36 digits whose sum is a multiple of 36, as Transmission does.
+    TransmissionChecksum,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyRandom {
+    /// 8 hex digits.
+    Hex8,
+    /// 8 hex digits without the leading zeros.
+    Hex8Trimmed,
+    /// A number from 1 to 2^31 - 1 in hex, without leading zeros.
+    HexInt31,
+    /// 8 letters and digits.
+    Alphanumeric8,
+}
+
+#[derive(Debug, Clone)]
 pub struct ClientProfileSpec {
-    /// Stable primary key (e.g. `qbittorrent-4.6.7`). Must be unique across all registered
-    /// profiles; the API uses this as the path parameter for activation / lookup.
+    /// `client@version`.
     pub id: String,
-    /// Human-readable label shown in the UI. Defaults to [`Self::id`] when absent.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Optional display version (e.g. `"4.6.7"`). Not interpreted; cosmetic only.
-    #[serde(default)]
-    pub version: Option<String>,
-    /// Announce URL query template (placeholders: `{infohash}`, `{peerid}`, `{port}`, `{uploaded}`,
-    /// `{downloaded}`, `{left}`, `{event}`, `{numwant}`, `{key}`, `{ip}`, `{ipv6}`).
-    pub query: String,
-    /// Default `numwant=` value for periodic / started announces.
-    pub numwant: i64,
-    /// `numwant=` value when announcing `stopped` (real clients usually send `0`).
-    pub numwant_on_stop: i64,
-    /// Extra HTTP headers sent on every announce request.
-    #[serde(default)]
-    pub request_headers: Vec<ClientProfileHeader>,
-    pub peer_id_generator: PeerIdGenerator,
-    pub url_encoder: UrlEncoderCfg,
-    #[serde(default)]
-    pub key_generator: Option<KeyGenerator>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ClientProfileHeader {
     pub name: String,
-    pub value: String,
+    pub version: String,
+    /// See [`crate::announce::query`] for the placeholders.
+    pub query: String,
+    pub numwant: i64,
+    pub numwant_on_stop: i64,
+    /// Name and value, in the order they are sent.
+    pub headers: Vec<(String, String)>,
+    pub peer_id: PeerIdSpec,
+    pub key: Option<KeySpec>,
+    pub url_encoding: UrlEncoding,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct PeerIdGenerator {
-    pub algorithm: PeerAlgorithmSpec,
-    #[serde(default)]
-    pub should_url_encode: bool,
-    #[serde(default, rename = "refresh_on")]
-    pub refresh_on: RefreshOnPolicy,
-    #[serde(default)]
-    pub refresh_every_secs: Option<u64>,
+#[derive(Debug, Clone)]
+pub struct PeerIdSpec {
+    /// 1 to 19 bytes.
+    pub prefix: Vec<u8>,
+    pub random: PeerIdRandom,
+    pub renew: Renew,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum PeerAlgorithmSpec {
-    /// Pattern of the form `prefix[charset]{n}`.
-    Regex { pattern: String },
-    /// Generates a 20-byte peer-id whose suffix is drawn from `characters_pool` (size at least
-    /// `base`) with a checksum byte appended.
-    RandomPoolWithChecksum {
-        prefix: String,
-        characters_pool: String,
-        base: u32,
-    },
+#[derive(Debug, Clone)]
+pub struct KeySpec {
+    pub random: KeyRandom,
+    /// `None` keeps the case that `random` gives.
+    pub case: Option<Case>,
+    pub renew: Renew,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct UrlEncoderCfg {
-    /// Regex matching characters that must be passed through *unencoded* (everything else is
-    /// percent-encoded). Defaults to RFC 3986 unreserved characters.
-    pub encoding_exclusion_pattern: String,
-    /// `"upper"` or `"lower"` — case for percent-encoded hex digits.
-    pub encoded_hex_case: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct KeyGenerator {
-    pub algorithm: KeyAlgorithmSpec,
-    #[serde(default)]
-    pub key_case: Option<String>,
-    #[serde(default, rename = "refresh_on")]
-    pub refresh_on: RefreshOnPolicy,
-    #[serde(default)]
-    pub refresh_every_secs: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum KeyAlgorithmSpec {
-    /// `length` random hex digits.
-    Hash { length: usize },
-    /// `length` random hex digits with all leading zeros stripped (and a trailing `1` if the
-    /// remainder is empty).
-    HashNoLeadingZero { length: usize },
-    /// Charset regex of the form `[charset]{n}`.
-    Regex { pattern: String },
-    /// Random integer in `[lower, upper]` rendered as lowercase hex without leading zeros.
-    DigitRangeHex { lower: i64, upper: i64 },
+#[derive(Debug, Clone)]
+pub struct UrlEncoding {
+    /// Sent as they are, besides letters and digits.
+    pub unreserved: String,
+    pub hex: Case,
 }

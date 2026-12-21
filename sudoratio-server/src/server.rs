@@ -27,11 +27,21 @@ fn api_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/config/defaults", get(routes::config::get_config_defaults))
         .route(
             "/clients",
-            get(routes::profiles::list).post(routes::profiles::register),
+            get(routes::profiles::list).post(routes::profiles::create),
         )
         .route(
             "/clients/{client}",
-            axum::routing::delete(routes::profiles::delete),
+            axum::routing::put(routes::profiles::replace).delete(routes::profiles::delete),
+        )
+        .route(
+            "/clients/{client}/versions",
+            post(routes::profiles::add_version),
+        )
+        .route(
+            "/clients/{client}/versions/{version}",
+            get(routes::profiles::get_version)
+                .put(routes::profiles::update_version)
+                .delete(routes::profiles::delete_version),
         )
         .route("/clients/{client}/source", get(routes::profiles::source))
         .route(

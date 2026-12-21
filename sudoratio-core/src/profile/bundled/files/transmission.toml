@@ -1,94 +1,60 @@
 client = "transmission"
+name = "Transmission"
+
+[version."4.1.5"]
+user_agent = "Transmission/4.1.5"
 query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv4={ip}&ipv6={ipv6}"
 numwant = 80
-numwant_on_stop = 0
-request_headers = [
-    { name = "User-Agent", value = "Transmission/2.82" },
-    { name = "Accept", value = "*/*" },
-    { name = "Accept-Encoding", value = "deflate, gzip" },
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept: */*",
+    "Accept-Encoding: deflate, gzip",
 ]
+peer_id = { prefix = "-TR4150-", random = "transmission_checksum", renew = "on_stop" }
+key = { random = "hex8", case = "upper", renew = "never" }
+url_encoding = { unreserved = "-._~", hex = "upper" }
 
-[peer_id_generator]
-algorithm = { type = "random_pool_with_checksum", base = 36, characters_pool = "0123456789abcdefghijklmnopqrstuvwxyz" }
-should_url_encode = false
-refresh_on = "torrent_volatile"
+[version."4.1.1"]
+inherits = "4.1.5"
+user_agent = "Transmission/4.1.1"
+peer_id.prefix = "-TR4110-"
 
-[key_generator]
-# lower and upper are for digit_range_hex, which 3.00 and older use.
-algorithm = { type = "hash", length = 8, lower = 1, upper = 2147483647 }
-key_case = "upper"
-refresh_on = "never"
-
-[url_encoder]
-encoding_exclusion_pattern = "[A-Za-z0-9._~-]"
-encoded_hex_case = "upper"
-
-[[variant]]
-version = "2.82_14160"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
-headers_patch = [{ name = "Accept-Encoding", value = "gzip;q=1.0, deflate, identity" }]
-peer_id_generator.algorithm.prefix = "-TR2820-"
-key_generator.key_case = "lower"
-key_generator.algorithm.type = "digit_range_hex"
-url_encoder.encoded_hex_case = "lower"
-
-[[variant]]
-version = "2.92_14714"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
-headers_patch = [
-    { name = "Accept-Encoding", value = "gzip;q=1.0, deflate, identity" },
-    { name = "User-Agent", value = "Transmission/2.92" },
-]
-peer_id_generator.algorithm.prefix = "-TR2920-"
-key_generator.key_case = "lower"
-key_generator.algorithm.type = "digit_range_hex"
-url_encoder.encoded_hex_case = "lower"
-
-[[variant]]
-version = "2.93"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
-headers_patch = [
-    { name = "Accept-Encoding", value = "gzip;q=1.0, deflate, identity" },
-    { name = "User-Agent", value = "Transmission/2.93" },
-]
-peer_id_generator.algorithm.prefix = "-TR2930-"
-key_generator.key_case = "lower"
-key_generator.algorithm.type = "digit_range_hex"
-url_encoder.encoded_hex_case = "lower"
-
-[[variant]]
-version = "2.94"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
-headers_patch = [
-    { name = "Accept-Encoding", value = "gzip;q=1.0, deflate, identity" },
-    { name = "User-Agent", value = "Transmission/2.94" },
-]
-peer_id_generator.algorithm.prefix = "-TR2940-"
-key_generator.key_case = "lower"
-key_generator.algorithm.type = "digit_range_hex"
-url_encoder.encoded_hex_case = "lower"
-
-[[variant]]
-version = "3.00"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
-headers_patch = [{ name = "User-Agent", value = "Transmission/3.00" }]
-peer_id_generator.algorithm.prefix = "-TR3000-"
-key_generator.key_case = "lower"
-key_generator.algorithm.type = "digit_range_hex"
-url_encoder.encoded_hex_case = "lower"
-
-[[variant]]
-version = "4.05"
+[version."4.0.5"]
+inherits = "4.1.5"
+user_agent = "Transmission/4.0.5"
 query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}"
-headers_patch = [{ name = "User-Agent", value = "Transmission/4.0.5" }]
-peer_id_generator.algorithm.prefix = "-TR4050-"
+peer_id.prefix = "-TR4050-"
 
-[[variant]]
-version = "4.1.1"
-headers_patch = [{ name = "User-Agent", value = "Transmission/4.1.1" }]
-peer_id_generator.algorithm.prefix = "-TR4110-"
+[version."3.00"]
+inherits = "4.1.5"
+user_agent = "Transmission/3.00"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
+peer_id.prefix = "-TR3000-"
+key.random = "hex_int31"
+key.case = "lower"
+url_encoding.hex = "lower"
 
-[[variant]]
-version = "4.1.5"
-headers_patch = [{ name = "User-Agent", value = "Transmission/4.1.5" }]
-peer_id_generator.algorithm.prefix = "-TR4150-"
+[version."2.94"]
+inherits = "3.00"
+user_agent = "Transmission/2.94"
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept: */*",
+    "Accept-Encoding: gzip;q=1.0, deflate, identity",
+]
+peer_id.prefix = "-TR2940-"
+
+[version."2.93"]
+inherits = "2.94"
+user_agent = "Transmission/2.93"
+peer_id.prefix = "-TR2930-"
+
+[version."2.92_14714"]
+inherits = "2.94"
+user_agent = "Transmission/2.92"
+peer_id.prefix = "-TR2920-"
+
+[version."2.82_14160"]
+inherits = "2.94"
+user_agent = "Transmission/2.82"
+peer_id.prefix = "-TR2820-"

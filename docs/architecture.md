@@ -46,9 +46,11 @@ Moving a torrent between presets that resolve to different clients is rejected, 
 
 ### Client profiles
 
-A client is one TOML file: base fields plus `[[variant]]` blocks merged over them, giving IDs like `qbittorrent@5.3.1`. Bundled files are in `sudoratio-core/src/profile/bundled/files` and registered in `bundled/mod.rs`.
+A client is one TOML file with a `[version."…"]` table per version, giving IDs like `qbittorrent@5.3.1`. A version can inherit from another and then holds only what differs, but always sets its own User-Agent and peer ID prefix. The [client file reference](configuration.md#client-files) lists every setting.
 
-The base describes current versions, and older variants override it. Users can add a file for a bundled client that contains only new variants. These inherit the bundled base fields.
+Bundled files are in `sudoratio-core/src/profile/bundled/files` and registered in `bundled/mod.rs`. A user's file for a bundled client adds versions, which can inherit from the bundled ones.
+
+`ClientDoc::resolve` turns a version into a `ClientProfileSpec`. It refuses unknown settings and values, and builds a query once, so mistakes show when a file is saved and not when it announces.
 
 Peer IDs are exactly 20 raw bytes (`PeerId`), not text, because some clients use bytes above `0x7F`. Announces and handshakes use the same one.
 

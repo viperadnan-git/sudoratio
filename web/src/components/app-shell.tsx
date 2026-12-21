@@ -20,7 +20,7 @@ import {
   NavigationMenuLink,
   NavigationMenuList,
 } from "@/components/ui/navigation-menu";
-import { clientName, effectiveClient, pinnedClient } from "@/lib/clients";
+import { effectiveClient, pinnedClient } from "@/lib/clients";
 import { fmtSpeed } from "@/lib/format";
 import { usePresetSelection } from "@/lib/preset-context";
 import { usePresets, useProfiles, useStats } from "@/lib/queries";
@@ -204,7 +204,7 @@ function ClientChip({ className }: { className?: string }) {
   );
   const name = (
     <span className="truncate">
-      {clientName(client.client)}{" "}
+      {client.name}{" "}
       <span className="text-muted-foreground tabular-nums">
         {client.version}
       </span>

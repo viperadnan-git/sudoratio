@@ -12,24 +12,12 @@ export const effectiveClient = (
   profiles: Profiles,
 ) => pinnedClient(preset, profiles) ?? profiles?.find((p) => p.active);
 
-const NAMES: Record<string, string> = {
-  biglybt: "BiglyBT",
-  bittorrent: "BitTorrent",
-  deluge: "Deluge",
-  qbittorrent: "qBittorrent",
-  rtorrent: "rTorrent",
-  transmission: "Transmission",
-  utorrent: "µTorrent",
-};
-
-/** A built-in client as its makers write it. Yours keep the name you gave them. */
-export const clientName = (client: string) => NAMES[client] ?? client;
-
 export const clientLabel = (p: ClientProfileSummary) =>
-  `${clientName(p.client)} ${p.version}`;
+  `${p.name} ${p.version}`;
 
 export interface Client {
   client: string;
+  name: string;
   /** True if any user-owned (editable) variants are registered for this client. */
   editable: boolean;
   /** True if any bundled (read-only) variants are registered for this client. */
@@ -38,14 +26,8 @@ export interface Client {
   variants: ClientProfileSummary[];
 }
 
-/** Transmission writes 4.0.5 as 4.05, which would otherwise sort above 4.1. */
-const spelledOut = (version: string) => version.replace(/\.0(?=\d)/g, ".0.");
-
 export const compareVersions = (a: string, b: string) =>
-  spelledOut(a).localeCompare(spelledOut(b), undefined, {
-    numeric: true,
-    sensitivity: "base",
-  });
+  a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 
 export function groupByClient(list: ClientProfileSummary[]): Client[] {
   const map = new Map<string, ClientProfileSummary[]>();
@@ -57,9 +39,26 @@ export function groupByClient(list: ClientProfileSummary[]): Client[] {
   return [...map.entries()]
     .map(([client, variants]) => ({
       client,
+      name: (variants.find((v) => !v.editable) ?? variants[0]).name,
       editable: variants.some((v) => v.editable),
       hasBundled: variants.some((v) => !v.editable),
       variants: variants.sort((a, b) => compareVersions(b.version, a.version)),
     }))
     .sort((a, b) => a.client.localeCompare(b.client));
 }
+
+/** Settings that inherit from version `from`, with that number in the User-Agent changed to `to`. */
+export const renumber = (settings: string, from: string, to: string) =>
+  settings.replace(
+    new RegExp(
+      `(?<=[/ ])${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.])`,
+      "g",
+    ),
+    () => to,
+  );
+
+/** A client file under a free name, so it can be saved next to the original. */
+export const copyOfClient = (client: string, source: string) =>
+  source
+    .replace(/^client\s*=.*$/m, () => `client = "${client}-copy"`)
+    .replace(/^(name\s*=\s*".*)"/m, '$1 copy"');

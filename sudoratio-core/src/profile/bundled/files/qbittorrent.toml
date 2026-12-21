@@ -1,78 +1,66 @@
 client = "qbittorrent"
+name = "qBittorrent"
+
+[version."5.3.1"]
+user_agent = "qBittorrent/5.3.1"
 query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&corrupt=0&key={key}&event={event}&numwant={numwant}&compact=1&no_peer_id=1&supportcrypto=1&redundant=0&trackerid={trackerid}"
 numwant = 200
-numwant_on_stop = 0
-request_headers = [
-    { name = "User-Agent", value = "qBittorrent/3.3.16" },
-    { name = "Accept-Encoding", value = "gzip" },
-    { name = "Connection", value = "close" },
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept-Encoding: gzip",
+    "Connection: close",
 ]
+peer_id = { prefix = "-qB5310-", random = "url_safe", renew = "never" }
+key = { random = "hex8", case = "upper", renew = "never" }
+url_encoding = { unreserved = "-_~()!.*", hex = "lower" }
 
-[peer_id_generator]
-algorithm = { type = "regex" }
-should_url_encode = false
-refresh_on = "never"
+[version."5.2.3"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/5.2.3"
+peer_id.prefix = "-qB5230-"
 
-[key_generator]
-algorithm = { type = "hash", length = 8 }
-key_case = "upper"
-refresh_on = "torrent_persistent"
+[version."5.2.0"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/5.2.0"
+peer_id.prefix = "-qB5200-"
 
-[url_encoder]
-encoding_exclusion_pattern = "[A-Za-z0-9_~()!.*-]"
-encoded_hex_case = "lower"
+[version."4.6.7"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/4.6.7"
+peer_id.prefix = "-qB4670-"
 
-[[variant]]
-version = "3.3.16"
-peer_id_generator.algorithm.pattern = "-qB33G0-[A-Za-z0-9_~()!.*-]{12}"
-key_generator.algorithm.type = "hash_no_leading_zero"
+[version."4.5.4"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/4.5.4"
+peer_id.prefix = "-qB4540-"
 
-[[variant]]
-version = "4.0.4"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/4.0.4" }]
-peer_id_generator.algorithm.pattern = "-qB4040-[A-Za-z0-9_~()!.*-]{12}"
+[version."4.4.5"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/4.4.5"
+peer_id.prefix = "-qB4450-"
 
-[[variant]]
-version = "4.1.9"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/4.1.9" }]
-peer_id_generator.algorithm.pattern = "-qB4190-[A-Za-z0-9_~()!.*-]{12}"
+[version."4.3.9"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/4.3.9"
+peer_id.prefix = "-qB4390-"
 
-[[variant]]
-version = "4.2.5"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/4.2.5" }]
-peer_id_generator.algorithm.pattern = "-qB4250-[A-Za-z0-9_~()!.*-]{12}"
+[version."4.2.5"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/4.2.5"
+peer_id.prefix = "-qB4250-"
 
-[[variant]]
-version = "4.3.9"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/4.3.9" }]
-peer_id_generator.algorithm.pattern = "-qB4390-[A-Za-z0-9_~()!.*-]{12}"
+[version."4.1.9"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/4.1.9"
+peer_id.prefix = "-qB4190-"
 
-[[variant]]
-version = "4.4.5"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/4.4.5" }]
-peer_id_generator.algorithm.pattern = "-qB4450-[A-Za-z0-9_~()!.*-]{12}"
+[version."4.0.4"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/4.0.4"
+peer_id.prefix = "-qB4040-"
 
-[[variant]]
-version = "4.5.4"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/4.5.4" }]
-peer_id_generator.algorithm.pattern = "-qB4540-[A-Za-z0-9_~()!.*-]{12}"
-
-[[variant]]
-version = "4.6.7"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/4.6.7" }]
-peer_id_generator.algorithm.pattern = "-qB4670-[A-Za-z0-9_~()!.*-]{12}"
-
-[[variant]]
-version = "5.2.0"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/5.2.0" }]
-peer_id_generator.algorithm.pattern = "-qB5200-[A-Za-z0-9_~()!.*-]{12}"
-
-[[variant]]
-version = "5.2.3"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/5.2.3" }]
-peer_id_generator.algorithm.pattern = "-qB5230-[A-Za-z0-9_~()!.*-]{12}"
-
-[[variant]]
-version = "5.3.1"
-headers_patch = [{ name = "User-Agent", value = "qBittorrent/5.3.1" }]
-peer_id_generator.algorithm.pattern = "-qB5310-[A-Za-z0-9_~()!.*-]{12}"
+[version."3.3.16"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/3.3.16"
+peer_id.prefix = "-qB33G0-"
+key.random = "hex8_trimmed"

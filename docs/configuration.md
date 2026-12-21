@@ -50,6 +50,51 @@ Every torrent belongs to a preset. Changes apply to all of its torrents without 
 
 The active profile is `deluge@2.2.0` at every start. To keep another one across restarts, set it on the preset.
 
+## Client files
+
+A client file defines how one BitTorrent client announces. Add your own on the Clients page, with the [API](api.md#client-profiles), or as `<config-dir>/clients/<client>.toml` before a start. The [bundled files](../sudoratio-core/src/profile/bundled/files) are good examples.
+
+```toml
+client = "my-client"
+name = "My client"
+
+[version."1.0"]
+user_agent = "my-client/1.0"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}&numwant={numwant}&key={key}&compact=1"
+numwant = 200
+headers = ["User-Agent: {user_agent}", "Accept-Encoding: gzip"]
+peer_id = { prefix = "-MC1000-", random = "alphanumeric", renew = "on_stop" }
+key = { random = "hex8", case = "upper", renew = "never" }
+url_encoding = { unreserved = "-._~", hex = "lower" }
+
+[version."1.1"]
+inherits = "1.0"
+user_agent = "my-client/1.1"
+peer_id.prefix = "-MC1100-"
+```
+
+`client` is the ID, `name` is what the UI shows. Put version numbers in quotes. A file named after a bundled client adds versions to it, and these can inherit from the bundled ones.
+
+| Setting | Purpose |
+| --- | --- |
+| `inherits` | A version to take everything else from. Tables merge; other settings, `headers` included, are replaced as a whole. |
+| `user_agent` | Required in every version, never inherited |
+| `query` | Announce query. A parameter is left out when its `{event}`, `{trackerid}`, `{ip}` or `{ipv6}` has no value. |
+| `numwant` | Value of `{numwant}` |
+| `numwant_on_stop` | The same for `stopped` announces. Default `0`. |
+| `headers` | `"Name: value"`, sent in this order. One must contain `{user_agent}`. |
+| `peer_id.prefix` | Start of the peer ID, 1 to 19 characters. Required in every version, never inherited. |
+| `peer_id.random` | The rest, up to 20 bytes: `alphanumeric`, `url_safe` (also `_~()!.*-`), `bytes` (any but zero) or `transmission_checksum` |
+| `key.random` | `hex8`, `hex8_trimmed` (no leading zeros), `hex_int31` (31-bit number in hex) or `alphanumeric8`. Leave out `key` if the query has no `{key}`. |
+| `key.case` | `upper` or `lower`. By default hex is lower case and `alphanumeric8` is mixed. |
+| `peer_id.renew`, `key.renew` | When a torrent gets a new one: `never`, `on_start` or `on_stop` |
+| `url_encoding.unreserved` | Characters sent as they are, besides letters and digits |
+| `url_encoding.hex` | Case of the percent-encoding: `upper` or `lower` |
+
+Query placeholders: `{infohash}`, `{peerid}`, `{port}`, `{uploaded}`, `{downloaded}`, `{left}`, `{event}`, `{numwant}`, `{key}`, `{trackerid}`, `{ip}`, `{ipv6}`.
+
+`user_agent` and `headers` can also use `{os}`, `{java}` and `{locale}`, taken from `OS_NAME`, `JAVA_VERSION` and `LOCALE` or detected.
+
 ## Reachability
 
 For peers to connect, the peer port must be open at every layer: cloud firewall, host firewall, router port forwarding and container port mapping. Port forwarding does not work behind carrier-grade NAT (CGNAT).

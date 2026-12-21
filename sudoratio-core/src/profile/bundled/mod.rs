@@ -1,10 +1,6 @@
 //! Bundled client docs, embedded at compile time via [`include_str!`].
 //!
-//! Each entry is `(client, toml)`: the client family name (e.g. `qbittorrent`) and the raw
-//! TOML doc source. One doc per client, declaring base config plus N `[[variant]]` blocks (one
-//! per known version). Servers iterate this and call
-//! [`crate::Engine::register_builtin_client`] for each entry to register every variant
-//! (`client@version`) on startup.
+//! Each entry is the client name and its TOML file.
 
 #[rustfmt::skip]
 pub const BUNDLED_CLIENTS: &[(&str, &str)] = &[
@@ -23,15 +19,14 @@ mod tests {
     use crate::profile::parse_client_doc;
 
     #[test]
-    fn every_bundled_client_resolves() {
-        assert!(!BUNDLED_CLIENTS.is_empty(), "no bundled clients");
+    fn every_bundled_version_resolves() {
         for (client, toml) in BUNDLED_CLIENTS {
-            let doc = parse_client_doc(toml).unwrap_or_else(|e| panic!("parse {client}: {e}"));
+            let doc = parse_client_doc(toml).unwrap_or_else(|e| panic!("{client}: {e}"));
             assert_eq!(&doc.client, client, "doc.client must match registry name");
-            let specs = doc
-                .resolve()
-                .unwrap_or_else(|e| panic!("resolve {client}: {e}"));
-            assert!(!specs.is_empty(), "{client} has zero variants");
+            assert!(doc.name.is_some(), "{client} has no name");
+            for version in doc.versions.keys() {
+                doc.resolve(version, None).unwrap_or_else(|e| panic!("{e}"));
+            }
         }
     }
 

@@ -1,710 +1,444 @@
-//! Client doc: top-level TOML carrying base config + N `[[variant]]` blocks.
-//!
-//! Resolution applies RFC 7396 JSON Merge Patch semantics:
-//!   - scalar in variant replaces base
-//!   - table in variant recurses into base's table
-//!   - array in variant replaces base's array (no smart merge)
-//!   - the dedicated `headers_patch` array upserts/removes by `name`
-//!
-//! Output: one [`ClientProfileSpec`] per variant with id `client@version`.
-//!
-//! End-user authoring is the same TOML shape as bundled docs. To extend a bundled client
-//! with a new version, the user GETs the bundled source, appends a `[[variant]]`, and POSTs
-//! the modified doc as a user-owned client (under a new `client = ...` name). Bundled
-//! client docs are immutable.
+//! Client files. Each `[version."x"]` table is one version, which can inherit from another and
+//! then holds only what differs. Tables merge and everything else is replaced.
 
+use std::collections::BTreeMap;
+
+use reqwest::header::{HeaderName, HeaderValue};
 use serde::Deserialize;
 
-use crate::error::SudoratioError;
-use crate::profile::schema::{
-    ClientProfileHeader, ClientProfileSpec, KeyAlgorithmSpec, KeyGenerator, PeerAlgorithmSpec,
-    PeerIdGenerator, RefreshOnPolicy, UrlEncoderCfg,
+use super::peer_id::{generate_peer_id, PEER_ID_LEN};
+use super::schema::{
+    Case, ClientProfileSpec, KeyRandom, KeySpec, PeerIdRandom, PeerIdSpec, Renew, UrlEncoding,
 };
+use crate::announce::headers::HEADER_PLACEHOLDERS;
+use crate::announce::query::{build_announce_query, AnnounceQueryInput};
+use crate::error::SudoratioError;
+use crate::torrent::{AnnounceEvent, AnnounceRequestParams};
 
-/// Top-level shape of a client doc TOML. Base fields live next to the `[[variant]]` array.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClientDoc {
-    /// Stable family identifier (e.g. `qbittorrent`). Combined with each variant's
-    /// `version` to form the per-variant profile id `client@version`.
     pub client: String,
-    /// Optional human-readable label (defaults to `client` capitalized).
-    #[serde(default)]
-    pub display_name: Option<String>,
-
-    #[serde(flatten)]
-    pub base: PartialSpec,
-
-    #[serde(default, rename = "variant")]
-    pub variants: Vec<Variant>,
+    /// Shown in the UI. Defaults to the built-in client's name, then to `client`.
+    pub name: Option<String>,
+    #[serde(default, rename = "version")]
+    pub versions: BTreeMap<String, VersionSettings>,
 }
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Variant {
-    /// Version string (free-form; combined into `id = "{client}@{version}"`).
-    pub version: String,
-
-    #[serde(flatten)]
-    pub overrides: PartialSpec,
-
-    /// Optional header upserts (applied AFTER base+overrides merge).
-    /// Set `remove = true` to delete a header inherited from base.
-    #[serde(default)]
-    pub headers_patch: Vec<HeaderPatch>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct HeaderPatch {
-    pub name: String,
-    #[serde(default)]
-    pub value: Option<String>,
-    #[serde(default)]
-    pub remove: bool,
-}
-
-// ─── partial mirrors of the spec types: every field optional, tables recurse ────────────
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct PartialSpec {
-    #[serde(default)]
+#[serde(default, deny_unknown_fields)]
+pub struct VersionSettings {
+    pub inherits: Option<String>,
+    /// Never inherited.
+    pub user_agent: Option<String>,
     pub query: Option<String>,
-    #[serde(default)]
     pub numwant: Option<i64>,
-    #[serde(default)]
     pub numwant_on_stop: Option<i64>,
-    /// Replaced as a whole; merge granularity is per-header via `headers_patch`.
-    #[serde(default)]
-    pub request_headers: Option<Vec<ClientProfileHeader>>,
-    #[serde(default)]
-    pub peer_id_generator: Option<PartialPeerIdGenerator>,
-    #[serde(default)]
-    pub url_encoder: Option<PartialUrlEncoderCfg>,
-    /// `Some(None)` (toml literal `key_generator = null` not supported by toml-rs) cannot
-    /// express deletion; absent = inherit, present = replace/merge.
-    #[serde(default)]
-    pub key_generator: Option<PartialKeyGenerator>,
+    pub headers: Option<Vec<String>>,
+    pub peer_id: PeerIdSettings,
+    pub key: Option<KeySettings>,
+    pub url_encoding: UrlEncodingSettings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct PartialPeerIdGenerator {
-    #[serde(default)]
-    pub algorithm: Option<PartialPeerAlgorithm>,
-    #[serde(default)]
-    pub should_url_encode: Option<bool>,
-    #[serde(default)]
-    pub refresh_on: Option<RefreshOnPolicy>,
-    #[serde(default)]
-    pub refresh_every_secs: Option<u64>,
-}
-
-/// Flat partial: tag (`type`) and every field optional; merged field-wise. Variants can omit
-/// `type` to inherit the algorithm shape from base while overriding individual fields.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct PartialPeerAlgorithm {
-    #[serde(rename = "type", default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub pattern: Option<String>,
-    #[serde(default)]
+#[serde(default, deny_unknown_fields)]
+pub struct PeerIdSettings {
+    /// Never inherited.
     pub prefix: Option<String>,
-    #[serde(default)]
-    pub characters_pool: Option<String>,
-    #[serde(default)]
-    pub base: Option<u32>,
+    pub random: Option<PeerIdRandom>,
+    pub renew: Option<Renew>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct PartialKeyGenerator {
-    #[serde(default)]
-    pub algorithm: Option<PartialKeyAlgorithm>,
-    #[serde(default)]
-    pub key_case: Option<String>,
-    #[serde(default)]
-    pub refresh_on: Option<RefreshOnPolicy>,
-    #[serde(default)]
-    pub refresh_every_secs: Option<u64>,
+#[serde(default, deny_unknown_fields)]
+pub struct KeySettings {
+    pub random: Option<KeyRandom>,
+    pub case: Option<Case>,
+    pub renew: Option<Renew>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct PartialKeyAlgorithm {
-    #[serde(rename = "type", default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub length: Option<usize>,
-    #[serde(default)]
-    pub pattern: Option<String>,
-    #[serde(default)]
-    pub lower: Option<i64>,
-    #[serde(default)]
-    pub upper: Option<i64>,
+#[serde(default, deny_unknown_fields)]
+pub struct UrlEncodingSettings {
+    pub unreserved: Option<String>,
+    pub hex: Option<Case>,
 }
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct PartialUrlEncoderCfg {
-    #[serde(default)]
-    pub encoding_exclusion_pattern: Option<String>,
-    #[serde(default)]
-    pub encoded_hex_case: Option<String>,
-}
-
-// ─── parsing ────────────────────────────────────────────────────────────────────────────
 
 pub fn parse_client_doc(toml_str: &str) -> Result<ClientDoc, SudoratioError> {
-    toml::from_str(toml_str).map_err(|e| SudoratioError::ClientProfileParse(format!("toml: {e}")))
+    let doc: ClientDoc = from_toml(toml_str)?;
+    let problem = if doc.client.is_empty() {
+        "`client` can't be empty"
+    } else if doc.versions.is_empty() {
+        "Add at least one version, like [version.\"1.0\"]"
+    } else if doc.versions.contains_key("") {
+        "A version number can't be empty"
+    } else {
+        return Ok(doc);
+    };
+    Err(SudoratioError::ClientProfileParse(problem.into()))
 }
 
-// ─── merge + finalize ───────────────────────────────────────────────────────────────────
+/// Check the settings of one version, written without its `[version."x"]` header.
+pub(crate) fn check_version_settings(toml_str: &str) -> Result<(), SudoratioError> {
+    from_toml::<VersionSettings>(toml_str).map(|_| ())
+}
 
-impl PartialSpec {
-    /// RFC 7396 merge: variant fields overlay base.
-    fn merge(&mut self, other: PartialSpec) {
-        if let Some(v) = other.query {
-            self.query = Some(v);
+fn from_toml<T: serde::de::DeserializeOwned>(toml_str: &str) -> Result<T, SudoratioError> {
+    toml::from_str(toml_str).map_err(|e| syntax_error(e.message(), e.span(), toml_str))
+}
+
+pub(crate) fn syntax_error(
+    message: &str,
+    span: Option<std::ops::Range<usize>>,
+    toml_str: &str,
+) -> SudoratioError {
+    // The parser lists alternatives on separate lines.
+    let mut message = message
+        .replace('\n', ", ")
+        .replace("expected i64", "expected a whole number")
+        .replace("unknown field", "unknown setting")
+        .replace("unknown variant", "unknown value");
+    // [version.2.2.0] is a table `2` inside a table `2` to TOML.
+    if message
+        .strip_prefix("unknown setting `")
+        .is_some_and(|m| m.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        message = "put the version number in quotes, like [version.\"2.2.0\"]".into();
+    }
+    SudoratioError::ClientProfileParse(match span {
+        // Errors in top-level values can point at the start of the file, not at their line.
+        Some(span) if span.start > 0 => {
+            let line = toml_str[..span.start].matches('\n').count() + 1;
+            format!("Line {line}: {message}")
         }
-        if let Some(v) = other.numwant {
-            self.numwant = Some(v);
+        _ => message,
+    })
+}
+
+impl VersionSettings {
+    /// Take what is not set here from `parent`, except its identity.
+    fn inherit(&mut self, parent: &VersionSettings) {
+        fn fill<T: Clone>(slot: &mut Option<T>, from: &Option<T>) {
+            if slot.is_none() {
+                slot.clone_from(from);
+            }
         }
-        if let Some(v) = other.numwant_on_stop {
-            self.numwant_on_stop = Some(v);
+        fill(&mut self.query, &parent.query);
+        fill(&mut self.numwant, &parent.numwant);
+        fill(&mut self.numwant_on_stop, &parent.numwant_on_stop);
+        fill(&mut self.headers, &parent.headers);
+        fill(&mut self.peer_id.random, &parent.peer_id.random);
+        fill(&mut self.peer_id.renew, &parent.peer_id.renew);
+        fill(
+            &mut self.url_encoding.unreserved,
+            &parent.url_encoding.unreserved,
+        );
+        fill(&mut self.url_encoding.hex, &parent.url_encoding.hex);
+        if let Some(from) = &parent.key {
+            let key = self.key.get_or_insert_default();
+            fill(&mut key.random, &from.random);
+            fill(&mut key.case, &from.case);
+            fill(&mut key.renew, &from.renew);
         }
-        if let Some(v) = other.request_headers {
-            self.request_headers = Some(v);
-        }
-        match (&mut self.peer_id_generator, other.peer_id_generator) {
-            (Some(a), Some(b)) => a.merge(b),
-            (slot, Some(b)) => *slot = Some(b),
-            _ => {}
-        }
-        match (&mut self.url_encoder, other.url_encoder) {
-            (Some(a), Some(b)) => a.merge(b),
-            (slot, Some(b)) => *slot = Some(b),
-            _ => {}
-        }
-        match (&mut self.key_generator, other.key_generator) {
-            (Some(a), Some(b)) => a.merge(b),
-            (slot, Some(b)) => *slot = Some(b),
-            _ => {}
-        }
+        self.inherits.clone_from(&parent.inherits);
     }
 }
 
-impl PartialPeerIdGenerator {
-    fn merge(&mut self, other: PartialPeerIdGenerator) {
-        match (&mut self.algorithm, other.algorithm) {
-            (Some(a), Some(b)) => a.merge(b),
-            (slot, Some(b)) => *slot = Some(b),
-            _ => {}
-        }
-        if let Some(v) = other.should_url_encode {
-            self.should_url_encode = Some(v);
-        }
-        if let Some(v) = other.refresh_on {
-            self.refresh_on = Some(v);
-        }
-        if let Some(v) = other.refresh_every_secs {
-            self.refresh_every_secs = Some(v);
-        }
+fn parse_header(line: &str, user_agent: &str) -> Result<(String, String), String> {
+    let (name, value) = line
+        .split_once(':')
+        .map(|(n, v)| (n, v.trim()))
+        .filter(|(n, _)| HeaderName::from_bytes(n.as_bytes()).is_ok())
+        .ok_or_else(|| format!("the header {line:?} must look like \"Name: value\""))?;
+    let value = value.replace("{user_agent}", user_agent);
+    let mut rest = value.clone();
+    for placeholder in HEADER_PLACEHOLDERS {
+        rest = rest.replace(placeholder, "");
     }
+    if rest.contains(['{', '}']) || HeaderValue::from_str(&rest).is_err() {
+        return Err(format!(
+            "the header {line:?} has an unknown placeholder or an invalid character"
+        ));
+    }
+    Ok((name.to_string(), value))
 }
 
-impl PartialPeerAlgorithm {
-    fn merge(&mut self, other: PartialPeerAlgorithm) {
-        if other.kind.is_some() {
-            self.kind = other.kind;
-        }
-        if other.pattern.is_some() {
-            self.pattern = other.pattern;
-        }
-        if other.prefix.is_some() {
-            self.prefix = other.prefix;
-        }
-        if other.characters_pool.is_some() {
-            self.characters_pool = other.characters_pool;
-        }
-        if other.base.is_some() {
-            self.base = other.base;
-        }
+fn parse_prefix(prefix: &str) -> Result<Vec<u8>, String> {
+    let bytes: Result<Vec<u8>, _> = prefix.chars().map(u8::try_from).collect();
+    let bytes = bytes.map_err(|_| "`peer_id.prefix` can't have characters above \\u00ff")?;
+    if !(1..PEER_ID_LEN).contains(&bytes.len()) {
+        return Err(format!(
+            "`peer_id.prefix` must have 1 to {} characters, but this one has {}",
+            PEER_ID_LEN - 1,
+            bytes.len()
+        ));
     }
-}
-
-impl PartialKeyGenerator {
-    fn merge(&mut self, other: PartialKeyGenerator) {
-        match (&mut self.algorithm, other.algorithm) {
-            (Some(a), Some(b)) => a.merge(b),
-            (slot, Some(b)) => *slot = Some(b),
-            _ => {}
-        }
-        if let Some(v) = other.key_case {
-            self.key_case = Some(v);
-        }
-        if let Some(v) = other.refresh_on {
-            self.refresh_on = Some(v);
-        }
-        if let Some(v) = other.refresh_every_secs {
-            self.refresh_every_secs = Some(v);
-        }
-    }
-}
-
-impl PartialKeyAlgorithm {
-    fn merge(&mut self, other: PartialKeyAlgorithm) {
-        if other.kind.is_some() {
-            self.kind = other.kind;
-        }
-        if other.length.is_some() {
-            self.length = other.length;
-        }
-        if other.pattern.is_some() {
-            self.pattern = other.pattern;
-        }
-        if other.lower.is_some() {
-            self.lower = other.lower;
-        }
-        if other.upper.is_some() {
-            self.upper = other.upper;
-        }
-    }
-}
-
-impl PartialUrlEncoderCfg {
-    fn merge(&mut self, other: PartialUrlEncoderCfg) {
-        if let Some(v) = other.encoding_exclusion_pattern {
-            self.encoding_exclusion_pattern = Some(v);
-        }
-        if let Some(v) = other.encoded_hex_case {
-            self.encoded_hex_case = Some(v);
-        }
-    }
-}
-
-fn missing_at(id: &str, field: &str) -> SudoratioError {
-    SudoratioError::ClientProfileParse(format!("{id}: missing required `{field}`"))
-}
-
-fn apply_headers_patch(headers: &mut Vec<ClientProfileHeader>, patches: &[HeaderPatch]) {
-    for p in patches {
-        if p.remove {
-            headers.retain(|h| h.name != p.name);
-            continue;
-        }
-        let value = p.value.clone().unwrap_or_default();
-        if let Some(slot) = headers.iter_mut().find(|h| h.name == p.name) {
-            slot.value = value;
-        } else {
-            headers.push(ClientProfileHeader {
-                name: p.name.clone(),
-                value,
-            });
-        }
-    }
-}
-
-impl PartialSpec {
-    fn finalize(self, id: String, version: String) -> Result<ClientProfileSpec, SudoratioError> {
-        let m = |f: &str| missing_at(&id, f);
-        let query = self.query.ok_or_else(|| m("query"))?;
-        let numwant = self.numwant.ok_or_else(|| m("numwant"))?;
-        let numwant_on_stop = self.numwant_on_stop.ok_or_else(|| m("numwant_on_stop"))?;
-        let request_headers = self.request_headers.unwrap_or_default();
-        let peer_id_generator = self
-            .peer_id_generator
-            .ok_or_else(|| m("peer_id_generator"))?
-            .finalize(&id)?;
-        let url_encoder = self
-            .url_encoder
-            .ok_or_else(|| m("url_encoder"))?
-            .finalize(&id)?;
-        let key_generator = match self.key_generator {
-            Some(k) => Some(k.finalize(&id)?),
-            None => None,
-        };
-        Ok(ClientProfileSpec {
-            id,
-            name: None,
-            version: Some(version),
-            query,
-            numwant,
-            numwant_on_stop,
-            request_headers,
-            peer_id_generator,
-            url_encoder,
-            key_generator,
-        })
-    }
-}
-
-impl PartialPeerIdGenerator {
-    fn finalize(self, id: &str) -> Result<PeerIdGenerator, SudoratioError> {
-        let algorithm = self
-            .algorithm
-            .ok_or_else(|| missing_at(id, "peer_id_generator.algorithm"))?
-            .finalize(id)?;
-        Ok(PeerIdGenerator {
-            algorithm,
-            should_url_encode: self.should_url_encode.unwrap_or(false),
-            refresh_on: self.refresh_on.unwrap_or_default(),
-            refresh_every_secs: self.refresh_every_secs,
-        })
-    }
-}
-
-impl PartialPeerAlgorithm {
-    fn finalize(self, id: &str) -> Result<PeerAlgorithmSpec, SudoratioError> {
-        let kind = self
-            .kind
-            .as_deref()
-            .ok_or_else(|| missing_at(id, "peer_id_generator.algorithm.type"))?;
-        match kind {
-            "regex" => Ok(PeerAlgorithmSpec::Regex {
-                pattern: self
-                    .pattern
-                    .ok_or_else(|| missing_at(id, "peer_id_generator.algorithm.pattern"))?,
-            }),
-            "random_pool_with_checksum" => Ok(PeerAlgorithmSpec::RandomPoolWithChecksum {
-                prefix: self
-                    .prefix
-                    .ok_or_else(|| missing_at(id, "peer_id_generator.algorithm.prefix"))?,
-                characters_pool: self
-                    .characters_pool
-                    .ok_or_else(|| missing_at(id, "peer_id_generator.algorithm.characters_pool"))?,
-                base: self
-                    .base
-                    .ok_or_else(|| missing_at(id, "peer_id_generator.algorithm.base"))?,
-            }),
-            other => Err(SudoratioError::ClientProfileParse(format!(
-                "{id}: peer_id_generator.algorithm.type: unknown {other:?}"
-            ))),
-        }
-    }
-}
-
-impl PartialKeyGenerator {
-    fn finalize(self, id: &str) -> Result<KeyGenerator, SudoratioError> {
-        let algorithm = self
-            .algorithm
-            .ok_or_else(|| missing_at(id, "key_generator.algorithm"))?
-            .finalize(id)?;
-        Ok(KeyGenerator {
-            algorithm,
-            key_case: self.key_case,
-            refresh_on: self.refresh_on.unwrap_or_default(),
-            refresh_every_secs: self.refresh_every_secs,
-        })
-    }
-}
-
-impl PartialKeyAlgorithm {
-    fn finalize(self, id: &str) -> Result<KeyAlgorithmSpec, SudoratioError> {
-        let kind = self
-            .kind
-            .as_deref()
-            .ok_or_else(|| missing_at(id, "key_generator.algorithm.type"))?;
-        match kind {
-            "hash" => Ok(KeyAlgorithmSpec::Hash {
-                length: self
-                    .length
-                    .ok_or_else(|| missing_at(id, "key_generator.algorithm.length"))?,
-            }),
-            "hash_no_leading_zero" => Ok(KeyAlgorithmSpec::HashNoLeadingZero {
-                length: self
-                    .length
-                    .ok_or_else(|| missing_at(id, "key_generator.algorithm.length"))?,
-            }),
-            "regex" => Ok(KeyAlgorithmSpec::Regex {
-                pattern: self
-                    .pattern
-                    .ok_or_else(|| missing_at(id, "key_generator.algorithm.pattern"))?,
-            }),
-            "digit_range_hex" => Ok(KeyAlgorithmSpec::DigitRangeHex {
-                lower: self
-                    .lower
-                    .ok_or_else(|| missing_at(id, "key_generator.algorithm.lower"))?,
-                upper: self
-                    .upper
-                    .ok_or_else(|| missing_at(id, "key_generator.algorithm.upper"))?,
-            }),
-            other => Err(SudoratioError::ClientProfileParse(format!(
-                "{id}: key_generator.algorithm.type: unknown {other:?}"
-            ))),
-        }
-    }
-}
-
-impl PartialUrlEncoderCfg {
-    fn finalize(self, id: &str) -> Result<UrlEncoderCfg, SudoratioError> {
-        Ok(UrlEncoderCfg {
-            encoding_exclusion_pattern: self
-                .encoding_exclusion_pattern
-                .ok_or_else(|| missing_at(id, "url_encoder.encoding_exclusion_pattern"))?,
-            encoded_hex_case: self
-                .encoded_hex_case
-                .ok_or_else(|| missing_at(id, "url_encoder.encoded_hex_case"))?,
-        })
-    }
-}
-
-impl PartialSpec {
-    /// True iff every base field is unset — used to detect "extension docs" that overlay a
-    /// bundled client's base.
-    pub fn is_empty(&self) -> bool {
-        self.query.is_none()
-            && self.numwant.is_none()
-            && self.numwant_on_stop.is_none()
-            && self.request_headers.is_none()
-            && self.peer_id_generator.is_none()
-            && self.url_encoder.is_none()
-            && self.key_generator.is_none()
-    }
+    Ok(bytes)
 }
 
 impl ClientDoc {
-    /// True iff this doc supplies no base fields. Such docs are valid only as overlays on a
-    /// bundled client of the same name (`Engine::register_client` enforces).
-    pub fn is_extension(&self) -> bool {
-        self.base.is_empty()
-    }
-
-    /// Resolve every variant in this doc into a concrete spec, using `self.base` as the base.
-    pub fn resolve(&self) -> Result<Vec<ClientProfileSpec>, SudoratioError> {
-        self.resolve_with_base(&self.base, None)
-    }
-
-    /// Resolve variants against an explicit base (e.g. inherited from a bundled doc when this
-    /// doc is an extension). `display_name_fallback` supplies the spec name when the doc itself
-    /// omits `display_name`.
-    pub fn resolve_with_base(
+    /// Resolve one version. It can also inherit from the versions of `built_in`.
+    pub fn resolve(
         &self,
-        base: &PartialSpec,
-        display_name_fallback: Option<&str>,
-    ) -> Result<Vec<ClientProfileSpec>, SudoratioError> {
-        if self.client.is_empty() {
-            return Err(SudoratioError::ClientProfileParse(
-                "client doc: `client` must not be empty".into(),
-            ));
-        }
-        if self.variants.is_empty() {
-            return Err(SudoratioError::ClientProfileParse(format!(
-                "client doc {}: needs at least one [[variant]]",
-                self.client
-            )));
-        }
-        let display = self
-            .display_name
-            .clone()
-            .or_else(|| display_name_fallback.map(str::to_string));
-        let mut out = Vec::with_capacity(self.variants.len());
-        let mut seen_versions: std::collections::HashSet<&str> = Default::default();
-        for v in &self.variants {
-            if v.version.is_empty() {
-                return Err(SudoratioError::ClientProfileParse(format!(
-                    "client {}: variant.version must not be empty",
-                    self.client
-                )));
-            }
-            if !seen_versions.insert(v.version.as_str()) {
-                return Err(SudoratioError::ClientProfileParse(format!(
-                    "client {}: duplicate variant version {}",
-                    self.client, v.version
-                )));
-            }
-            let mut merged = base.clone();
-            merged.merge(v.overrides.clone());
-            let mut hdrs = merged.request_headers.take().unwrap_or_default();
-            apply_headers_patch(&mut hdrs, &v.headers_patch);
-            merged.request_headers = Some(hdrs);
-            let id = format!("{}@{}", self.client, v.version);
-            let mut spec = merged.finalize(id, v.version.clone())?;
-            spec.name = display
-                .clone()
-                .or_else(|| Some(format!("{} {}", self.client, v.version)));
-            out.push(spec);
-        }
-        Ok(out)
+        version: &str,
+        built_in: Option<&ClientDoc>,
+    ) -> Result<ClientProfileSpec, SudoratioError> {
+        let id = format!("{}@{version}", self.client);
+        self.resolve_inner(&id, version, built_in)
+            .map_err(|e| SudoratioError::ClientProfileParse(format!("In {id}: {e}")))
     }
+
+    fn resolve_inner(
+        &self,
+        id: &str,
+        version: &str,
+        built_in: Option<&ClientDoc>,
+    ) -> Result<ClientProfileSpec, String> {
+        let find = |v: &str| {
+            // Built-in versions first: those they inherit from must not be replaced.
+            let built_in = built_in.and_then(|b| b.versions.get(v));
+            built_in
+                .or_else(|| self.versions.get(v))
+                .ok_or_else(|| format!("it inherits from {v}, which doesn't exist"))
+        };
+        let mut s = find(version)?.clone();
+        let mut seen = vec![version.to_string()];
+        while let Some(parent) = s.inherits.take() {
+            let again = seen.contains(&parent);
+            seen.push(parent);
+            if again {
+                return Err(format!("`inherits` goes in a circle: {}", seen.join(", ")));
+            }
+            s.inherit(find(&seen[seen.len() - 1])?);
+        }
+
+        let missing = |field: &str| format!("`{field}` is missing");
+        let user_agent = s.user_agent.ok_or_else(|| missing("user_agent"))?;
+        let headers = s.headers.ok_or_else(|| missing("headers"))?;
+        if !headers.iter().any(|h| h.contains("{user_agent}")) {
+            return Err("`headers` needs \"User-Agent: {user_agent}\"".into());
+        }
+        let unreserved = s
+            .url_encoding
+            .unreserved
+            .ok_or_else(|| missing("url_encoding.unreserved"))?;
+        // These would change the meaning of the URL.
+        let unsafe_char =
+            |c: char| !c.is_ascii_graphic() || matches!(c, '&' | '=' | '#' | '%' | '+' | '"');
+        if let Some(c) = unreserved.chars().find(|c| unsafe_char(*c)) {
+            return Err(format!("`url_encoding.unreserved` can't have {c:?}"));
+        }
+        let key = match s.key {
+            Some(k) => Some(KeySpec {
+                random: k.random.ok_or_else(|| missing("key.random"))?,
+                case: k.case,
+                renew: k.renew.ok_or_else(|| missing("key.renew"))?,
+            }),
+            None => None,
+        };
+        let name = self.name.as_ref();
+        let name = name.or_else(|| built_in.and_then(|b| b.name.as_ref()));
+        let spec = ClientProfileSpec {
+            id: id.to_string(),
+            name: name.unwrap_or(&self.client).clone(),
+            version: version.to_string(),
+            query: s.query.ok_or_else(|| missing("query"))?,
+            numwant: s.numwant.ok_or_else(|| missing("numwant"))?,
+            numwant_on_stop: s.numwant_on_stop.unwrap_or(0),
+            headers: headers
+                .iter()
+                .map(|h| parse_header(h, &user_agent))
+                .collect::<Result<_, _>>()?,
+            peer_id: PeerIdSpec {
+                prefix: parse_prefix(&s.peer_id.prefix.ok_or_else(|| missing("peer_id.prefix"))?)?,
+                random: s.peer_id.random.ok_or_else(|| missing("peer_id.random"))?,
+                renew: s.peer_id.renew.ok_or_else(|| missing("peer_id.renew"))?,
+            },
+            key,
+            url_encoding: UrlEncoding {
+                unreserved,
+                hex: s
+                    .url_encoding
+                    .hex
+                    .ok_or_else(|| missing("url_encoding.hex"))?,
+            },
+        };
+        try_query(&spec).map_err(|e| e.to_string())?;
+        Ok(spec)
+    }
+}
+
+/// Build the queries once, so mistakes in the template show when it is saved, not on announce.
+fn try_query(spec: &ClientProfileSpec) -> Result<(), SudoratioError> {
+    for event in [AnnounceEvent::None, AnnounceEvent::Started] {
+        build_announce_query(&AnnounceQueryInput {
+            client: spec,
+            info_hash: &[0; 20],
+            peer_id: &generate_peer_id(&spec.peer_id),
+            tracker_key: spec.key.as_ref().map(|_| "0"),
+            tracker_id: None,
+            params: AnnounceRequestParams {
+                port: 1,
+                uploaded: 0,
+                downloaded: 0,
+                left: 0,
+                event,
+            },
+            public_ip: None,
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const QBITTORRENT: &str = include_str!("bundled/files/qbittorrent.toml");
+    const FILE: &str = r#"client = "x"
 
-    #[test]
-    fn parses_qbittorrent_doc() {
-        let doc = parse_client_doc(QBITTORRENT).unwrap();
-        assert_eq!(doc.client, "qbittorrent");
-        assert_eq!(doc.variants.len(), 11);
+[version."1.0"]
+user_agent = "x/1.0"
+query = "info_hash={infohash}&peer_id={peerid}&key={key}"
+numwant = 50
+headers = ["User-Agent: {user_agent}", "Accept: */*"]
+peer_id = { prefix = "-X10-", random = "url_safe", renew = "never" }
+key = { random = "hex8", case = "upper", renew = "on_start" }
+url_encoding = { unreserved = "-", hex = "lower" }
+
+[version."1.1"]
+inherits = "1.0"
+user_agent = "x/1.1"
+peer_id.prefix = "-X11-"
+
+[version."2.0"]
+inherits = "1.1"
+user_agent = "x/2.0"
+headers = ["User-Agent: {user_agent}"]
+numwant_on_stop = 9
+peer_id.prefix = "-X20-"
+key.random = "hex_int31"
+"#;
+
+    fn resolve(toml: &str, version: &str) -> Result<ClientProfileSpec, String> {
+        parse_client_doc(toml)
+            .and_then(|d| d.resolve(version, None))
+            .map_err(|e| e.to_string())
     }
 
     #[test]
-    fn resolves_variants_to_unique_ids() {
-        let doc = parse_client_doc(QBITTORRENT).unwrap();
-        let specs = doc.resolve().unwrap();
-        assert_eq!(specs.len(), 11);
-        let mut ids: Vec<_> = specs.iter().map(|s| s.id.clone()).collect();
-        ids.sort();
-        let len = ids.len();
-        ids.dedup();
-        assert_eq!(ids.len(), len);
-        assert!(specs.iter().any(|s| s.id == "qbittorrent@4.6.7"));
+    fn versions_inherit_what_they_leave_out() {
+        let v = resolve(FILE, "2.0").unwrap();
+        assert_eq!((v.id.as_str(), v.name.as_str()), ("x@2.0", "x"));
+        assert_eq!((v.numwant, v.numwant_on_stop), (50, 9));
+        assert_eq!(v.headers, [("User-Agent".into(), "x/2.0".into())]);
+        assert_eq!(v.peer_id.prefix, b"-X20-");
+        assert_eq!(v.peer_id.random, PeerIdRandom::UrlSafe);
+        let key = v.key.unwrap();
+        assert_eq!(
+            (key.random, key.case),
+            (KeyRandom::HexInt31, Some(Case::Upper))
+        );
+        assert_eq!(resolve(FILE, "1.1").unwrap().headers.len(), 2);
     }
 
     #[test]
-    fn variant_overrides_propagate_to_spec() {
-        let doc = parse_client_doc(QBITTORRENT).unwrap();
-        let specs = doc.resolve().unwrap();
-        let v467 = specs.iter().find(|s| s.id == "qbittorrent@4.6.7").unwrap();
-        let ua = v467
-            .request_headers
-            .iter()
-            .find(|h| h.name == "User-Agent")
-            .unwrap();
-        assert_eq!(ua.value, "qBittorrent/4.6.7");
-        if let PeerAlgorithmSpec::Regex { pattern } = &v467.peer_id_generator.algorithm {
-            assert!(pattern.contains("-qB4670-"));
-        } else {
-            panic!("expected regex peer_id");
+    fn a_users_file_can_inherit_from_built_in_versions() {
+        let built_in = parse_client_doc(FILE).unwrap();
+        let own = "client = \"x\"\n[version.\"3\"]\ninherits = \"2.0\"\nuser_agent = \"x/3\"\n\
+                   peer_id.prefix = \"-X30-\"\n";
+        let own = parse_client_doc(own).unwrap();
+        assert_eq!(own.resolve("3", Some(&built_in)).unwrap().numwant, 50);
+        assert!(own.resolve("3", None).is_err());
+    }
+
+    #[test]
+    fn mistakes_are_refused_and_explained() {
+        for (from, to, want) in [
+            (
+                "numwant = 50",
+                "numwnat = 50",
+                "Line 6: unknown setting `numwnat`",
+            ),
+            (
+                "numwant = 50",
+                "numwant = \"50\"",
+                "Line 6: invalid type: string \"50\", expected a whole number",
+            ),
+            ("numwant = 50", "numwant = = 5", "Line 6: "),
+            ("numwant = 50\n", "", "In x@2.0: `numwant` is missing"),
+            (
+                "case = \"upper\"",
+                "case = \"UPPR\"",
+                "Line 9: unknown value `UPPR`, expected `lower` or `upper`",
+            ),
+            (
+                "renew = \"never\"",
+                "renw = \"never\"",
+                "Line 8: unknown setting `renw`",
+            ),
+            (
+                "&key={key}",
+                "&key={kye}",
+                "In x@2.0: `query` has an unknown placeholder: {kye}",
+            ),
+            (
+                "[version.\"1.1\"]",
+                "[version.1.1]",
+                "put the version number in quotes",
+            ),
+            ("[version.\"1.1\"]", "[version.\"1.0\"]", "duplicate key"),
+            (
+                "inherits = \"1.1\"",
+                "inherits = \"1.7\"",
+                "In x@2.0: it inherits from 1.7, which doesn't exist",
+            ),
+            (
+                "inherits = \"1.0\"",
+                "inherits = \"2.0\"",
+                "goes in a circle: 2.0, 1.1, 2.0",
+            ),
+            (
+                "user_agent = \"x/2.0\"\n",
+                "",
+                "In x@2.0: `user_agent` is missing",
+            ),
+            (
+                "peer_id.prefix = \"-X20-\"\n",
+                "",
+                "In x@2.0: `peer_id.prefix` is missing",
+            ),
+            (
+                "-X20-",
+                "-X20-890123456789012",
+                "must have 1 to 19 characters",
+            ),
+            ("-X20-", "-Ā-", "above \\u00ff"),
+            (
+                "[\"User-Agent: {user_agent}\"]",
+                "[\"Accept: */*\"]",
+                "`headers` needs",
+            ),
+            (
+                "[\"User-Agent: {user_agent}\"]",
+                "[\"User-Agent: {user_agent} {oss}\"]",
+                "unknown placeholder",
+            ),
+            (
+                "[\"User-Agent: {user_agent}\"]",
+                "[\"User-Agent {user_agent}\"]",
+                "\"Name: value\"",
+            ),
+            (
+                "unreserved = \"-\"",
+                "unreserved = \"-&\"",
+                "can't have '&'",
+            ),
+        ] {
+            assert!(FILE.contains(from), "{from}");
+            let err = resolve(&FILE.replacen(from, to, 1), "2.0").unwrap_err();
+            assert!(err.contains(want), "{to}: {err}");
         }
-    }
-
-    #[test]
-    fn headers_patch_remove_drops_header() {
-        let toml = r#"
-client = "x"
-query = "?{infohash}"
-numwant = 1
-numwant_on_stop = 0
-
-[[request_headers]]
-name = "User-Agent"
-value = "x/1"
-[[request_headers]]
-name = "Accept-Language"
-value = "en"
-
-[peer_id_generator]
-[peer_id_generator.algorithm]
-type = "regex"
-pattern = "-X-[A-Za-z0-9]{16}"
-
-[url_encoder]
-encoding_exclusion_pattern = "."
-encoded_hex_case = "lower"
-
-[[variant]]
-version = "1"
-
-[[variant]]
-version = "2"
-headers_patch = [
-    { name = "Accept-Language", remove = true },
-]
-"#;
-        let doc = parse_client_doc(toml).unwrap();
-        let specs = doc.resolve().unwrap();
-        let v1 = specs.iter().find(|s| s.id == "x@1").unwrap();
-        let v2 = specs.iter().find(|s| s.id == "x@2").unwrap();
-        assert_eq!(v1.request_headers.len(), 2);
-        assert_eq!(v2.request_headers.len(), 1);
-        assert!(v2
-            .request_headers
-            .iter()
-            .all(|h| h.name != "Accept-Language"));
-    }
-
-    #[test]
-    fn duplicate_variant_versions_error() {
-        let toml = r#"
-client = "x"
-query = "?"
-numwant = 1
-numwant_on_stop = 0
-[peer_id_generator]
-[peer_id_generator.algorithm]
-type = "regex"
-pattern = "x"
-[url_encoder]
-encoding_exclusion_pattern = "."
-encoded_hex_case = "lower"
-[[variant]]
-version = "1"
-[[variant]]
-version = "1"
-"#;
-        let doc = parse_client_doc(toml).unwrap();
-        assert!(doc.resolve().is_err());
-    }
-
-    #[test]
-    fn missing_required_field_after_merge_errors() {
-        let toml = r#"
-client = "x"
-numwant = 1
-numwant_on_stop = 0
-[peer_id_generator]
-[peer_id_generator.algorithm]
-type = "regex"
-pattern = "x"
-[url_encoder]
-encoding_exclusion_pattern = "."
-encoded_hex_case = "lower"
-[[variant]]
-version = "1"
-"#;
-        let doc = parse_client_doc(toml).unwrap();
-        let err = doc.resolve().unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("query"), "msg = {msg}");
-    }
-
-    #[test]
-    fn extension_doc_resolves_against_borrowed_base() {
-        let bundled = parse_client_doc(QBITTORRENT).unwrap();
-        let extension_toml = r#"
-client = "qbittorrent"
-
-[[variant]]
-version = "5.0.0"
-headers_patch = [
-    { name = "User-Agent", value = "qBittorrent/5.0.0" },
-]
-
-[variant.peer_id_generator.algorithm]
-pattern = "-qB5000-[A-Za-z0-9_~\\(\\)\\!\\.\\*-]{12}"
-"#;
-        let extension = parse_client_doc(extension_toml).unwrap();
-        assert!(extension.is_extension(), "doc has no base fields");
-        let specs = extension
-            .resolve_with_base(&bundled.base, None)
-            .expect("resolve extension");
-        assert_eq!(specs.len(), 1);
-        let v = &specs[0];
-        assert_eq!(v.id, "qbittorrent@5.0.0");
-        // Inherited from bundled base:
-        assert_eq!(v.numwant, 200);
-        assert!(v.query.contains("compact=1"));
-        // From the variant:
-        let ua = v
-            .request_headers
-            .iter()
-            .find(|h| h.name == "User-Agent")
-            .expect("ua present");
-        assert_eq!(ua.value, "qBittorrent/5.0.0");
-        if let PeerAlgorithmSpec::Regex { pattern } = &v.peer_id_generator.algorithm {
-            assert!(pattern.contains("-qB5000-"));
-        } else {
-            panic!("expected regex peer_id");
-        }
-    }
-
-    #[test]
-    fn doc_with_base_fields_is_not_an_extension() {
-        let toml = r#"
-client = "qbittorrent"
-numwant = 1
-[[variant]]
-version = "x"
-"#;
-        let doc = parse_client_doc(toml).unwrap();
-        assert!(!doc.is_extension());
+        let empty = resolve("client = \"x\"\n", "1").unwrap_err();
+        assert!(empty.contains("at least one version"), "{empty}");
     }
 }

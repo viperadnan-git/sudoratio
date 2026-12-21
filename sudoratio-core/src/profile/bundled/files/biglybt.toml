@@ -1,32 +1,21 @@
 client = "biglybt"
+name = "BiglyBT"
+
+[version."4.2.0.0"]
+user_agent = "BiglyBT 4.2.0.0;{os};Java {java}"
 query = "info_hash={infohash}&peer_id={peerid}&port={port}&azudp={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&corrupt=0&event={event}&numwant={numwant}&no_peer_id=1&compact=1&key={key}&azver=3"
 numwant = 100
-numwant_on_stop = 0
-request_headers = [
-    { name = "User-Agent", value = "BiglyBT 4.0.0.0;{os};Java {java}" },
-    { name = "Connection", value = "close" },
-    { name = "Accept-Encoding", value = "gzip" },
-    { name = "Accept", value = "text/html, image/gif, image/jpeg, *; q=.2, */*; q=.2" },
+headers = [
+    "User-Agent: {user_agent}",
+    "Connection: close",
+    "Accept-Encoding: gzip",
+    "Accept: text/html, image/gif, image/jpeg, *; q=.2, */*; q=.2",
 ]
+peer_id = { prefix = "-BI4200-", random = "alphanumeric", renew = "on_stop" }
+key = { random = "alphanumeric8", renew = "on_stop" }
+url_encoding = { unreserved = "-_~()!.*", hex = "upper" }
 
-[peer_id_generator]
-algorithm = { type = "regex", pattern = "-BI4000-[a-zA-Z0-9]{12}" }
-should_url_encode = false
-refresh_on = "torrent_volatile"
-
-[key_generator]
-algorithm = { type = "regex", pattern = "[A-Za-z0-9]{8}" }
-key_case = "none"
-refresh_on = "torrent_volatile"
-
-[url_encoder]
-encoding_exclusion_pattern = "[A-Za-z0-9_~()!.*-]"
-encoded_hex_case = "upper"
-
-[[variant]]
-version = "4.0.0.0"
-
-[[variant]]
-version = "4.2.0.0"
-headers_patch = [{ name = "User-Agent", value = "BiglyBT 4.2.0.0;{os};Java {java}" }]
-peer_id_generator.algorithm.pattern = "-BI4200-[a-zA-Z0-9]{12}"
+[version."4.0.0.0"]
+inherits = "4.2.0.0"
+user_agent = "BiglyBT 4.0.0.0;{os};Java {java}"
+peer_id.prefix = "-BI4000-"
