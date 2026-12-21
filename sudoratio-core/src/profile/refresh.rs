@@ -14,11 +14,6 @@ impl<V> Default for IdCache<V> {
 }
 
 impl<V: Clone> IdCache<V> {
-    #[cfg(test)]
-    pub(crate) fn clear(&self) {
-        self.0.clear();
-    }
-
     pub(crate) fn forget_info_hash(&self, info_hash: &[u8; 20]) {
         self.0.remove(info_hash);
     }

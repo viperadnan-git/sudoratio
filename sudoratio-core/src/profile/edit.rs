@@ -61,16 +61,10 @@ pub(crate) fn read_version(source: &str, version: &str) -> Result<Option<String>
     Ok(Some(settings.trim().to_string()))
 }
 
-/// Settings for a new version that inherits from `version`. The User-Agent and the peer ID prefix
-/// are copied, because they are never inherited.
-pub(crate) fn inherit_version(
-    source: &str,
-    version: &str,
-) -> Result<Option<String>, SudoratioError> {
-    let Some(settings) = read_version(source, version)? else {
-        return Ok(None);
-    };
-    let old = parse(&settings)?;
+/// Settings for a new version that inherits from `version`, which has these `settings`. The
+/// User-Agent and the peer ID prefix are copied, because they are never inherited.
+pub(crate) fn inherit_version(version: &str, settings: &str) -> Result<String, SudoratioError> {
+    let old = parse(settings)?;
     let mut new = DocumentMut::new();
     new["inherits"] = value(version);
     if let Some(user_agent) = old.get("user_agent") {
@@ -86,7 +80,7 @@ pub(crate) fn inherit_version(
         peer_id.insert("prefix", prefix);
         new["peer_id"] = Item::Table(peer_id);
     }
-    Ok(Some(new.to_string().trim().to_string()))
+    Ok(new.to_string().trim().to_string())
 }
 
 /// Replace the version `old`, or add one at the end. Versions that inherit from `old` follow it.
@@ -178,7 +172,7 @@ inherits = "1"
     #[test]
     fn a_new_version_starts_with_the_identity_of_its_parent() {
         assert_eq!(
-            inherit_version(FILE, "1").unwrap().unwrap(),
+            inherit_version("1", &read_version(FILE, "1").unwrap().unwrap()).unwrap(),
             "inherits = \"1\"\nuser_agent = \"a/1\"\npeer_id.prefix = \"-A\\u008d1-\""
         );
     }

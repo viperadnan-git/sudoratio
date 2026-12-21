@@ -350,7 +350,7 @@ function PresetEditorForm({
               JSON.stringify(value.policy) !== JSON.stringify(preset.policy)
                 ? value.policy
                 : undefined,
-            keep_clients: keepClients && !!clientChange(value.policy),
+            keep_clients: keepClients,
           },
         });
         // The server may adjust values, such as a minimum above its maximum.
@@ -589,13 +589,11 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
   const { data: profiles } = useProfiles();
   const { data: presets } = usePresets();
   const clientChange = (id: string) =>
-    id === initial.default_client
-      ? null
-      : defaultClientSwitch(
-          profiles?.find((p) => p.id === id),
-          presets,
-          profiles,
-        );
+    defaultClientSwitch(
+      profiles?.find((p) => p.id === id),
+      presets,
+      profiles,
+    );
 
   const form = useAppForm({
     defaultValues: initial,
@@ -603,7 +601,7 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
     onSubmit: async ({ value }) => {
       const patch = {
         ...diffConfig(initial, value),
-        keep_clients: keepClients && !!clientChange(value.default_client),
+        keep_clients: keepClients,
       };
       try {
         const next = await update.mutateAsync(patch);

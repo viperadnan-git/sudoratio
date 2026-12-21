@@ -10,6 +10,7 @@ use serde_bencode::value::Value as BValue;
 use super::headers::build_request_headers;
 use super::query::join_announce_url;
 use super::request::{request_error, send_announce_get};
+use super::response::{as_int, dict_get, parse_tracker_dict};
 use super::unix_millis_now;
 use crate::error::SudoratioError;
 use crate::preset::PresetPolicy;
@@ -102,24 +103,16 @@ struct ScrapeResponse {
 }
 
 fn parse_scrape(body: &[u8]) -> Result<ScrapeResponse, SudoratioError> {
-    let invalid = |m: &str| SudoratioError::TrackerBencode(m.into());
-    let BValue::Dict(top) = serde_bencode::from_bytes(body).map_err(|e| invalid(&e.to_string()))?
-    else {
-        return Err(invalid("not a bencoded dictionary"));
-    };
-    if let Some(BValue::Bytes(reason)) = top.get(b"failure reason".as_slice()) {
-        let reason = String::from_utf8_lossy(reason).into_owned();
-        return Err(SudoratioError::TrackerFailure(reason));
-    }
-    let int = |dict: &HashMap<Vec<u8>, BValue>, key: &str| match dict.get(key.as_bytes()) {
-        Some(BValue::Int(n)) => u32::try_from(*n).ok(),
-        _ => None,
+    let top = parse_tracker_dict(body)?;
+    let int = |dict: &HashMap<Vec<u8>, BValue>, key: &str| {
+        let n = dict_get(dict, key).and_then(as_int)?;
+        u32::try_from(n).ok()
     };
     let mut out = ScrapeResponse::default();
-    if let Some(BValue::Dict(flags)) = top.get(b"flags".as_slice()) {
+    if let Some(BValue::Dict(flags)) = dict_get(&top, "flags") {
         out.min_interval = int(flags, "min_request_interval").unwrap_or(0).into();
     }
-    if let Some(BValue::Dict(files)) = top.get(b"files".as_slice()) {
+    if let Some(BValue::Dict(files)) = dict_get(&top, "files") {
         for (hash, row) in files {
             if let (Ok(hash), BValue::Dict(row)) = (hash.as_slice().try_into(), row) {
                 let counts = (int(row, "complete"), int(row, "incomplete"));

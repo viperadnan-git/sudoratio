@@ -80,14 +80,11 @@ pub async fn get_version(
     State(s): State<Arc<AppState>>,
     Path((client, version)): Path<(String, String)>,
 ) -> Result<Json<ClientVersionDetails>, ApiErrorResponse> {
-    let settings = s.core.client_version(&client, &version);
-    let starter = s.core.inherit_client_version(&client, &version);
+    let details = s.core.client_version(&client, &version);
+    let (settings, starter) = details.map_err(api_error)?;
     Ok(Json(ClientVersionDetails {
-        starter: starter.map_err(api_error)?,
-        version: ClientVersion {
-            settings: settings.map_err(api_error)?,
-            version,
-        },
+        starter,
+        version: ClientVersion { version, settings },
     }))
 }
 

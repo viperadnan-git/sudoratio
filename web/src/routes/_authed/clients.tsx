@@ -79,9 +79,8 @@ interface EditorTarget {
   /** Set when editing one version instead of a whole client file. */
   version?: {
     initial: string;
-    /** For a new version: what it can start from. `toml` inherits from `current`. */
+    /** For a new version: what it can start from. `toml` inherits from the first one. */
     base?: {
-      current: string;
       options: string[];
       load: (version: string) => Promise<string>;
     };
@@ -330,7 +329,6 @@ function ClientVariants({
       version: {
         initial: "",
         base: {
-          current: latest.version,
           options: c.variants.map((v) => v.version),
           load: starterFor,
         },
@@ -496,7 +494,7 @@ function DefaultDialog({
     try {
       await update.mutateAsync({
         default_client: target.id,
-        keep_clients: keep && !!change,
+        keep_clients: keep,
       });
       toast.success(`${clientLabel(target)} is now the default`);
       onClose();
@@ -570,7 +568,7 @@ function DeleteDialog({
           <DialogDescription>
             {isLast && "This is its only version, so the client goes too. "}
             {active &&
-              "It is the default client, so Deluge 2.2.0 becomes the default. "}
+              "It is the default client, so the built-in default takes its place. "}
             Presets that use it go back to the default client, and torrents to
             their preset’s. The active ones stop and start again. This cannot be
             undone.
@@ -671,7 +669,7 @@ function EditorDialog({
 
   if (!shown) return null;
   const base = shown.version?.base;
-  const copiedFrom = picked?.version ?? base?.current;
+  const copiedFrom = picked?.version ?? base?.options[0];
   const original = picked?.toml ?? shown.toml;
   const number = version.trim();
   const toml =

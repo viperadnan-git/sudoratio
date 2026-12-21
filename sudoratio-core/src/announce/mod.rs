@@ -160,20 +160,8 @@ impl Engine {
         self.announce_inflight.fetch_add(1, Ordering::Relaxed);
         let _inflight = AnnounceInflight(&self.announce_inflight);
 
-        let spec = {
-            let e = self.torrents.get(&torrent_id);
-            let e = e.ok_or(SudoratioError::TorrentNotFound)?;
-            let s = e.state.lock();
-            // Its `stopped` went out while this one waited for a permit.
-            if event != AnnounceEvent::Stopped && !s.announced {
-                return Err(SudoratioError::TorrentNotActive);
-            }
-            s.client.clone()
-        };
-        let spec = spec.ok_or(SudoratioError::NoActiveClientProfile)?;
-        let client = spec.as_ref();
-
         let (
+            spec,
             info_hash_bytes,
             tracker_idx,
             announce_base,
@@ -187,6 +175,15 @@ impl Engine {
                 .torrents
                 .get(&torrent_id)
                 .ok_or(SudoratioError::TorrentNotFound)?;
+            let spec = {
+                let s = ent.state.lock();
+                // Its `stopped` went out while this one waited for a permit.
+                if event != AnnounceEvent::Stopped && !s.announced {
+                    return Err(SudoratioError::TorrentNotActive);
+                }
+                s.client.clone()
+            };
+            let spec = spec.ok_or(SudoratioError::NoActiveClientProfile)?;
             let ih = *ent
                 .info_hash_bytes
                 .as_ref()
@@ -204,8 +201,9 @@ impl Engine {
             let le = overrides.left.unwrap_or_else(|| ent.left());
             let tracker_id = ent.state.lock().tracker_ids.get(&base).cloned();
             let route = self.route(&ent.policy_snapshot())?;
-            (ih, idx, base, tracker_id, up, dl, le, route)
+            (spec, ih, idx, base, tracker_id, up, dl, le, route)
         };
+        let client = spec.as_ref();
 
         let bound = self
             .listening_port

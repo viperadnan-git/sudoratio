@@ -57,8 +57,6 @@ export const defaultClientSwitch = (
 export interface Client {
   client: string;
   name: string;
-  /** True if any user-owned (editable) variants are registered for this client. */
-  editable: boolean;
   /** True if any bundled (read-only) variants are registered for this client. */
   hasBundled: boolean;
   /** Newest version first. */
@@ -79,7 +77,6 @@ export function groupByClient(list: ClientProfileSummary[]): Client[] {
     .map(([client, variants]) => ({
       client,
       name: (variants.find((v) => !v.editable) ?? variants[0]).name,
-      editable: variants.some((v) => v.editable),
       hasBundled: variants.some((v) => !v.editable),
       variants: variants.sort((a, b) => compareVersions(b.version, a.version)),
     }))

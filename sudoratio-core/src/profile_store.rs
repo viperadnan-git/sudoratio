@@ -10,6 +10,10 @@ pub(crate) fn dir_for(data_dir: &Path) -> PathBuf {
     data_dir.join(SUBDIR)
 }
 
+pub(crate) fn path_for(data_dir: &Path, client: &str) -> PathBuf {
+    dir_for(data_dir).join(format!("{client}.toml"))
+}
+
 pub(crate) fn validate_client(client: &str) -> Result<()> {
     if client.is_empty() {
         anyhow::bail!("`client` can't be empty");
@@ -29,7 +33,7 @@ pub(crate) async fn save(data_dir: &Path, client: &str, toml_str: &str) -> Resul
     tokio::fs::create_dir_all(&dir)
         .await
         .with_context(|| format!("create clients dir {}", dir.display()))?;
-    let final_path = dir.join(format!("{client}.toml"));
+    let final_path = path_for(data_dir, client);
     let tmp = dir.join(format!(".{client}.toml.tmp"));
     tokio::fs::write(&tmp, toml_str)
         .await
@@ -43,7 +47,7 @@ pub(crate) async fn save(data_dir: &Path, client: &str, toml_str: &str) -> Resul
 /// Returns whether the file existed.
 pub(crate) async fn delete(data_dir: &Path, client: &str) -> Result<bool> {
     validate_client(client)?;
-    let path = dir_for(data_dir).join(format!("{client}.toml"));
+    let path = path_for(data_dir, client);
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),

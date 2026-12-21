@@ -30,22 +30,13 @@ fn re_amp_dupes() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"&{2,}").expect("AMP_DUPES"))
 }
 
-/// Match `&*<word>={ip}` or `&*<word>={ipv6}` (ASCII word chars only).
-fn re_ip_q() -> &'static Regex {
+/// Match `&*<word>={placeholder}` for the placeholders that can go unfilled.
+fn re_unfilled_q() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{ip(?:v6)?\}").expect("IP_Q_PTRN"))
-}
-
-/// Match `&*<word>={event}`.
-fn re_event_q() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{event\}").expect("EVENT_Q_PTRN"))
-}
-
-/// Match `&*<word>={trackerid}`.
-fn re_tracker_id_q() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{trackerid\}").expect("TRACKER_ID_Q_PTRN"))
+    R.get_or_init(|| {
+        Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{(?:ip|ipv6|event|trackerid)\}")
+            .expect("UNFILLED_Q_PTRN")
+    })
 }
 
 /// Match `{...}` placeholders (no nested `}` allowed inside).
@@ -85,7 +76,7 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     // Collapse runs of `&` (e.g. `&&foo` → `&foo`) before substitution.
     let mut q = re_amp_dupes().replace_all(&client.query, "&").into_owned();
 
-    // Substitution order: infohash, stats, port, numwant, peerid, ip strip, event, key.
+    // Substitution order: infohash, stats, port, numwant, peerid, ip, event, key, tracker ID.
     q = q.replace("{infohash}", &ih_enc);
     q = q.replace("{uploaded}", &params.uploaded.to_string());
     q = q.replace("{downloaded}", &params.downloaded.to_string());
@@ -104,12 +95,8 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
         }
         _ => {}
     }
-    q = re_ip_q().replace_all(&q, "").into_owned();
-
     match event {
-        AnnounceEvent::None => {
-            q = re_event_q().replace_all(&q, "").into_owned();
-        }
+        AnnounceEvent::None => {}
         AnnounceEvent::Started => {
             q = q.replace("{event}", "started");
         }
@@ -130,10 +117,10 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
         q = q.replace("{key}", &url_encode(k.as_bytes(), &client.url_encoding));
     }
 
-    q = match input.tracker_id {
-        Some(id) => q.replace("{trackerid}", &url_encode(id, &client.url_encoding)),
-        None => re_tracker_id_q().replace_all(&q, "").into_owned(),
-    };
+    if let Some(id) = input.tracker_id {
+        q = q.replace("{trackerid}", &url_encode(id, &client.url_encoding));
+    }
+    q = re_unfilled_q().replace_all(&q, "").into_owned();
 
     // Strip kv-pairs whose values weren't substituted (e.g. `event={event}` for None) leaves
     // adjacent `&&` runs and possibly a leading/trailing `&`. Re-collapse and trim.

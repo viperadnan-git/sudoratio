@@ -6,6 +6,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub struct ClientProfileId(pub String);
 
 impl ClientProfileId {
+    pub(crate) fn new(client: &str, version: &str) -> Self {
+        Self(format!("{client}@{version}"))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -471,7 +475,7 @@ pub(crate) struct TorrentEntry {
     pub(crate) policy: parking_lot::RwLock<Arc<arc_swap::ArcSwap<crate::preset::PresetPolicy>>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct TorrentMutable {
     pub left: u64,
     pub state: TorrentState,

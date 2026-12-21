@@ -184,7 +184,7 @@ impl Engine {
             s.client = chosen;
             return false;
         };
-        if !old.looks_like(new) {
+        if !Arc::ptr_eq(old, new) && !old.looks_like(new) {
             if s.announced || s.leaving {
                 return s.announced;
             }
@@ -570,11 +570,10 @@ impl Engine {
 
     /// A file that could not be loaded must not be overwritten: it may hold the user's versions.
     fn refuse_unloaded_file(&self, client: &str) -> Result<(), SudoratioError> {
-        let file = format!("{client}.toml");
         let Some(dir) = &self.data_dir else {
             return Ok(());
         };
-        let path = crate::profile_store::dir_for(dir).join(file);
+        let path = crate::profile_store::path_for(dir, client);
         if path.exists() {
             return Err(SudoratioError::ClientProfileParse(format!(
                 "{} exists but could not be loaded. Fix it and restart, or delete it. The server log says what is wrong",
@@ -616,7 +615,7 @@ impl Engine {
         client: &str,
         version: &str,
     ) -> Result<Arc<str>, SudoratioError> {
-        let id = ClientProfileId(format!("{client}@{version}"));
+        let id = ClientProfileId::new(client, version);
         match self.profiles.get(&id).map(|r| r.value().clone()) {
             Some(r) if r.bundled => Err(SudoratioError::ProfileImmutable(id)),
             Some(r) => Ok(r.source.clone()),
@@ -624,31 +623,22 @@ impl Engine {
         }
     }
 
-    /// The settings of a version, as TOML without its header.
-    pub fn client_version(&self, client: &str, version: &str) -> Result<String, SudoratioError> {
-        self.read_source(client, version, profile::edit::read_version)
-    }
-
-    /// Settings for a new version that inherits from this one.
-    pub fn inherit_client_version(
+    /// The settings of a version, as TOML without its header, and settings for a new version
+    /// that inherits from it.
+    pub fn client_version(
         &self,
         client: &str,
         version: &str,
-    ) -> Result<String, SudoratioError> {
-        self.read_source(client, version, profile::edit::inherit_version)
-    }
-
-    fn read_source(
-        &self,
-        client: &str,
-        version: &str,
-        read: impl Fn(&str, &str) -> Result<Option<String>, SudoratioError>,
-    ) -> Result<String, SudoratioError> {
-        let id = ClientProfileId(format!("{client}@{version}"));
+    ) -> Result<(String, String), SudoratioError> {
+        let id = ClientProfileId::new(client, version);
         let source = self.profiles.get(&id).map(|r| r.source.clone());
-        source
-            .and_then(|s| read(&s, version).transpose())
-            .unwrap_or(Err(SudoratioError::UnknownClientProfile(id)))
+        let settings = match source {
+            Some(source) => profile::edit::read_version(&source, version)?,
+            None => None,
+        };
+        let settings = settings.ok_or(SudoratioError::UnknownClientProfile(id))?;
+        let starter = profile::edit::inherit_version(version, &settings)?;
+        Ok((settings, starter))
     }
 
     /// Add a version to a client, or with `old`, change that version. Whatever uses a
@@ -679,13 +669,13 @@ impl Engine {
                 }
             },
         };
-        let id = ClientProfileId(format!("{client}@{version}"));
+        let id = ClientProfileId::new(client, version);
         if old != Some(version) && self.profiles.contains_key(&id) {
             return Err(SudoratioError::VersionExists(version.into()).into());
         }
         let toml = profile::edit::write_version(&source, old, version, settings)?;
 
-        let old_id = old.map(|v| ClientProfileId(format!("{client}@{v}")));
+        let old_id = old.map(|v| ClientProfileId::new(client, v));
         let stored = self.store_client_doc(&toml).await;
         if let (Ok(_), Some(old_id)) = (&stored, old_id) {
             self.repin(|pin| pin == old_id.0, Some(&id.0)).await;
@@ -707,8 +697,8 @@ impl Engine {
             Some(toml) => {
                 let stored = self.store_client_doc(&toml).await;
                 if stored.is_ok() {
-                    let id = format!("{client}@{version}");
-                    self.repin(|pin| pin == id, None).await;
+                    let id = ClientProfileId::new(client, version);
+                    self.repin(|pin| pin == id.0, None).await;
                 }
                 self.switch_clients().await;
                 stored?;
@@ -721,16 +711,7 @@ impl Engine {
     }
 
     /// Remove a user client doc and its file, and unpin whatever used one of its versions.
-    pub async fn remove_user_client_doc(self: &Arc<Self>, client: &str) -> anyhow::Result<usize> {
-        // Snapshot variant ids being removed BEFORE removing them, so we can find
-        // presets pointing to any of them.
-        let removed_variant_ids: std::collections::HashSet<String> = self
-            .profiles
-            .iter()
-            .filter(|r| r.value().client.as_ref() == client && !r.value().bundled)
-            .map(|r| r.key().0.clone())
-            .collect();
-
+    pub async fn remove_user_client_doc(self: &Arc<Self>, client: &str) -> anyhow::Result<()> {
         let removed = self.remove_client(client);
         let file_deleted = match self.data_dir.clone() {
             Some(dir) => crate::profile_store::delete(&dir, client)
@@ -743,16 +724,14 @@ impl Engine {
         };
         let removed = match removed {
             // The file exists but none of it could be loaded.
-            Err(_) if file_deleted => 0,
+            Err(_) if file_deleted => Vec::new(),
             r => r?,
         };
 
-        if !removed_variant_ids.is_empty() {
-            self.repin(|pin| removed_variant_ids.contains(pin), None)
-                .await;
-        }
+        self.repin(|pin| removed.iter().any(|id| id.0 == pin), None)
+            .await;
         self.switch_clients().await;
-        Ok(removed)
+        Ok(())
     }
 
     /// Point the torrents, presets and default client whose pin matches at `to`, or unpin them.
@@ -898,7 +877,7 @@ impl Engine {
 
     /// Remove every **user** variant of a client (extension docs and standalone user docs).
     /// Bundled variants stay in place. Errors if the client is bundled-only or unknown.
-    fn remove_client(&self, client: &str) -> Result<usize, SudoratioError> {
+    fn remove_client(&self, client: &str) -> Result<Vec<ClientProfileId>, SudoratioError> {
         let user_ids: Vec<ClientProfileId> = self
             .profiles
             .iter()
@@ -919,7 +898,7 @@ impl Engine {
         for id in &user_ids {
             self.profiles.remove(id);
         }
-        Ok(user_ids.len())
+        Ok(user_ids)
     }
 
     /// Raw client-doc TOML the variant was registered from. Returns `None` if unknown.
@@ -1005,28 +984,9 @@ impl Engine {
             uploaded: AtomicU64::new(0),
             state: PlMutex::new(TorrentMutable {
                 left: initial_left,
-                state: TorrentState::Queued,
                 queue_position,
-                tier_index: 0,
-                intra_index: 0,
-                consecutive_fails: 0,
                 last_announce_interval_seconds: 5,
-                last_min_interval_seconds: 0,
-                last_successful_announce_unix_ms: 0,
-                announce_count: 0,
-                last_seeders: None,
-                last_leechers: None,
-                next_announce_unix_ms: 0,
-                zero_leechers_since: None,
-                leaving: false,
-                announced: false,
-                session_start: (0, 0),
-                client: None,
-                own_client: None,
-                session: 0,
-                tracker_key: None,
-                scrape: Default::default(),
-                tracker_ids: Default::default(),
+                ..Default::default()
             }),
             dirty: Arc::new(AtomicBool::new(true)),
             preset_id: parking_lot::RwLock::new(preset.id.clone()),
@@ -1334,9 +1294,9 @@ impl Engine {
             TorrentSort::Ratio => e.uploaded() as f64 / e.size.max(1) as f64,
             TorrentSort::UploadSpeed => self.bandwidth.upload_speed_for(id) as f64,
             TorrentSort::DownloadSpeed => self.bandwidth.download_speed_for(id) as f64,
-            TorrentSort::Seeders => f64::from(e.snapshot().last_seeders.unwrap_or(0)),
+            TorrentSort::Seeders => f64::from(e.state.lock().last_seeders.unwrap_or(0)),
             TorrentSort::NextAnnounce => {
-                let s = e.snapshot();
+                let s = e.state.lock();
                 if s.state.is_active() && s.next_announce_unix_ms > 0 {
                     s.next_announce_unix_ms as f64
                 } else {
@@ -1474,17 +1434,9 @@ impl Engine {
                 announce_count: r.announce_count,
                 last_seeders: b.seeders,
                 last_leechers: b.leechers,
-                next_announce_unix_ms: 0,
-                zero_leechers_since: None,
-                leaving: false,
-                announced: false,
-                session_start: (0, 0),
-                client: None,
                 own_client: b.own_client,
-                session: 0,
                 tracker_key: r.tracker_key,
-                scrape: Default::default(),
-                tracker_ids: Default::default(),
+                ..Default::default()
             }),
             dirty: Arc::new(AtomicBool::new(false)),
             preset_id: parking_lot::RwLock::new(preset.id.clone()),
@@ -1995,7 +1947,7 @@ peer_id.prefix = "-qB5990-"
         };
         assert_eq!(engine.default_client(), Some(id));
         assert_eq!(pinned().as_deref(), Some("deluge@3.1"));
-        assert_eq!(engine.client_version("deluge", "3.1").unwrap(), ua("3.1"));
+        assert_eq!(engine.client_version("deluge", "3.1").unwrap().0, ua("3.1"));
 
         engine.delete_client_version("deluge", "3.1").await.unwrap();
         assert_eq!(mine(&engine), ["deluge@4"]);
@@ -2013,9 +1965,7 @@ peer_id.prefix = "-qB5990-"
     async fn every_version_can_be_inherited_from() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         for p in engine.list_profiles().await {
-            let settings = engine
-                .inherit_client_version(&p.client, &p.version)
-                .unwrap();
+            let (_, settings) = engine.client_version(&p.client, &p.version).unwrap();
             let id = engine
                 .save_client_version(&p.client, None, &format!("{}-new", p.version), &settings)
                 .await
@@ -2047,7 +1997,7 @@ peer_id.prefix = "-qB5990-"
         save(None, "4", "3").await.unwrap();
         save(Some("3"), "3.1", "2.2.0").await.unwrap();
         assert_eq!(
-            engine.client_version("deluge", "4").unwrap(),
+            engine.client_version("deluge", "4").unwrap().0,
             settings("3.1")
         );
         let err = engine.delete_client_version("deluge", "3.1").await;
@@ -2108,7 +2058,7 @@ peer_id.prefix = "-qB5990-"
                     });
                 }
                 assert_eq!(sent, id, "{}: {q}", r.key().0);
-                engine.identities.clear();
+                engine.identities.forget_info_hash(&[i; 20]);
             }
         }
     }
@@ -2489,7 +2439,7 @@ peer_id.prefix = "-qB5990-"
                 continue;
             }
             let padded = (0..300).all(|_| {
-                engine.identities.clear();
+                engine.identities.forget_info_hash(&[0; 20]);
                 let key = engine.announce_key(&r.spec, &[0; 20], AnnounceEvent::Started);
                 key.unwrap().len() == 8
             });
