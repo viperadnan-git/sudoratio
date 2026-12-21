@@ -58,6 +58,15 @@ impl Engine {
         })?;
         Ok(route.clone())
     }
+
+    /// Forget proxies that no preset uses any more.
+    pub(crate) fn drop_unused_routes(&self) {
+        let presets = self.presets.list();
+        self.proxied.retain(|url, _| {
+            let mut policies = presets.iter().map(|p| p.policy.load());
+            policies.any(|p| p.proxy.as_ref() == Some(url))
+        });
+    }
 }
 
 #[cfg(test)]

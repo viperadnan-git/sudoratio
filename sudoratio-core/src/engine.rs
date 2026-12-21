@@ -436,7 +436,7 @@ impl Engine {
             }
         }
         if prev_policy.is_some_and(|p| p.proxy != new_policy.proxy) {
-            self.proxied.clear();
+            self.drop_unused_routes();
         }
         self.orchestrator_notify.notify_one();
         self.persist_preset(&preset);
@@ -474,6 +474,7 @@ impl Engine {
             tracing::warn!(torrent_id = %tid, error = %e, "preset reassign failed");
         }
         self.presets.remove(id)?;
+        self.drop_unused_routes();
         let id_owned = id.to_string();
         self.db
             .queue("delete_preset", move |db| db.delete_preset(&id_owned));
