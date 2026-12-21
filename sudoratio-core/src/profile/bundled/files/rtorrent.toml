@@ -22,7 +22,7 @@ headers = [
     "Accept-Encoding: deflate, gzip",
 ]
 peer_id = { prefix = "-lt101E-", random = "bytes", renew = "never" }
-key = { random = "hex8", case = "lower", renew = "never", keep_on_restart = true }
+key = { random = "hex8_int31", case = "lower", renew = "never", keep_on_restart = true }
 url_encoding = { unreserved = "-", hex = "upper" }
 
 [version."0.16.31"]

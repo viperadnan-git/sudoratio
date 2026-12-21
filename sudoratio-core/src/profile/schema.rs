@@ -43,6 +43,8 @@ pub enum KeyRandom {
     Hex8Trimmed,
     /// A number from 1 to 2^31 - 1 in hex, without leading zeros.
     HexInt31,
+    /// A number from 1 to 2^31 - 1 as 8 hex digits, as rTorrent does.
+    Hex8Int31,
     /// 8 letters and digits.
     Alphanumeric8,
 }

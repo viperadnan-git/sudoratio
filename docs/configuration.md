@@ -105,7 +105,7 @@ peer_id.prefix = "-MC1100-"
 | `headers` | `"Name: value"`, sent in this order. One must contain `{user_agent}`. `Host` is sent first, unless `"Host: {host}"` is in the list. |
 | `peer_id.prefix` | Start of the peer ID, 1 to 19 characters. Required in every version, never inherited. |
 | `peer_id.random` | The rest, up to 20 bytes: `alphanumeric`, `url_safe` (also `_~()!.*-`), `bytes` (any but zero) or `transmission_checksum` |
-| `key.random` | `hex8`, `hex8_trimmed` (no leading zeros), `hex_int31` (31-bit number in hex) or `alphanumeric8`. Leave out `key` if the query has no `{key}`. |
+| `key.random` | `hex8`, `hex8_trimmed` (no leading zeros), `hex_int31` (31-bit number in hex), `hex8_int31` (the same, padded to 8 digits) or `alphanumeric8`. Leave out `key` if the query has no `{key}`. |
 | `key.case` | `upper` or `lower`. By default hex is lower case and `alphanumeric8` is mixed. |
 | `peer_id.renew`, `key.renew` | When a torrent gets a new one: `never`, `on_start` or `on_stop`. A server restart always brings a new one. |
 | `key.keep_on_restart` | `true` keeps the key across server restarts; needs `renew = "never"`. Default `false`. |
