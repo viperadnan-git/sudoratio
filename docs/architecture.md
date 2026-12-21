@@ -69,7 +69,7 @@ Release builds run the frontend build from `sudoratio-server/build.rs` and embed
 └── clients/*.toml      client profiles you registered
 ```
 
-Under Docker this is the `sudoratio-data` volume. Announce history is kept until its torrent is removed, so the database grows over time.
+Under Docker this is the `sudoratio-data` volume. It keeps the newest 500 announces of each torrent.
 
 There are no SQLite migrations. `SCHEMA_VERSION` only blocks opening a newer database, and `CREATE TABLE IF NOT EXISTS` does not alter an existing table. Preset policies are stored as JSON.
 
