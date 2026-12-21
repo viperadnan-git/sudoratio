@@ -75,7 +75,7 @@ const SETTLE = "0.5s cubic-bezier(0.32, 0.72, 0, 1)";
 
 function settle(drawer: HTMLElement, expand: boolean) {
   if (expand) delete drawer.dataset.partial;
-  drawer.style.transition = `transform ${SETTLE}, translate ${SETTLE}`;
+  drawer.style.transition = `transform ${SETTLE}, translate ${SETTLE}, padding ${SETTLE}, border-radius ${SETTLE}`;
   drawer.style.transform = "translate3d(0, 0, 0)";
 }
 
@@ -159,7 +159,7 @@ function useSheetDrag() {
 
 /**
  * Draggable bottom sheet, or a floating side panel with `direction="right"`. A `partial`
- * sheet opens partway and goes full height when dragged up.
+ * sheet opens partway and fills the screen when dragged up.
  */
 function DrawerContent({
   className,
@@ -183,11 +183,14 @@ function DrawerContent({
         data-partial={partial ? "" : undefined}
         className={cn(
           "group/drawer-content fixed z-50 flex flex-col overflow-hidden panel text-sm text-popover-foreground outline-none",
-          "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:h-[92svh] data-[vaul-drawer-direction=bottom]:rounded-t-3xl",
+          "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:h-dvh data-[vaul-drawer-direction=bottom]:rounded-t-3xl",
           // The wider exit clears the gap beside the panel. Hashes and URLs stay selectable.
           "data-[vaul-drawer-direction=right]:inset-y-3 data-[vaul-drawer-direction=right]:right-3 data-[vaul-drawer-direction=right]:w-[min(560px,calc(100%-1.5rem))] data-[vaul-drawer-direction=right]:rounded-3xl data-[vaul-drawer-direction=right]:select-text! data-[vaul-drawer-direction=right]:[--initial-transform:calc(100%+0.75rem)]",
           // `translate` adds to the `transform` that vaul animates and dragging sets.
-          "data-partial:data-[vaul-drawer-direction=bottom]:translate-y-[34svh]",
+          "data-partial:data-[vaul-drawer-direction=bottom]:translate-y-[42dvh]",
+          // Dragged up, it fills the screen: clear the notch, and round the corners only on the move.
+          partial &&
+            "data-[vaul-drawer-direction=bottom]:not-data-partial:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=bottom]:not-data-partial:not-data-dragged:rounded-t-none",
           // What is in a sheet that moves must neither bounce nor scroll.
           "[&_.overflow-y-auto]:overscroll-none data-[vaul-drawer-direction=bottom]:[&[data-partial]_.overflow-y-auto]:overflow-y-hidden [&[data-dragged]_.overflow-y-auto]:overflow-y-hidden",
           className,
