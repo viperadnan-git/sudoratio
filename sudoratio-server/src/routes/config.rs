@@ -22,14 +22,14 @@ pub async fn update_config(
     Json(update): Json<ConfigUpdate>,
 ) -> Result<Json<ConfigResponse>, ApiErrorResponse> {
     if matches!(update.bandwidth_tick_ms, Some(0)) {
-        return Err(invalid("bandwidth_tick_ms must be >= 1"));
+        return Err(invalid("bandwidth_tick_ms must be at least 1"));
     }
     let mut cfg = (*s.core.current_config()).clone();
     update.apply(&mut cfg);
     s.core
         .update_config(cfg.clone())
         .await
-        .map_err(|e| invalid(&format!("update_config: {e}")))?;
+        .map_err(|e| invalid(&e.to_string()))?;
     Ok(Json(ConfigResponse::from(&cfg)))
 }
 

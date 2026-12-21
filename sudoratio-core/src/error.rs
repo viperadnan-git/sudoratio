@@ -11,45 +11,49 @@ pub struct ApiErrorBody {
 
 #[derive(Debug, Error)]
 pub enum SudoratioError {
-    #[error("IO: {0}")]
+    #[error("Could not read or write data: {0}")]
     Io(String),
-    #[error("JSON: {0}")]
+    #[error("Invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("client profile parse error: {0}")]
+    #[error("{0}")]
     ClientProfileParse(String),
-    #[error("unknown client profile: {0:?}")]
+    #[error("There is no client \"{}\"", .0.0)]
     UnknownClientProfile(ClientProfileId),
-    #[error("client profile {0:?} is bundled and read-only")]
+    #[error("\"{}\" is built in and can't be changed. Use a different name for yours", .0.0)]
     ProfileImmutable(ClientProfileId),
-    #[error("no active client profile")]
+    #[error("There is already a client \"{0}\"")]
+    ClientExists(String),
+    #[error("There is already a version {0}")]
+    VersionExists(String),
+    #[error("No client is active")]
     NoActiveClientProfile,
-    #[error("unknown torrent")]
+    #[error("Torrent not found")]
     TorrentNotFound,
-    #[error("unknown preset")]
+    #[error("Preset not found")]
     PresetNotFound,
-    #[error("torrent already added: {0}")]
+    #[error("This torrent is already added ({0})")]
     TorrentAlreadyExists(String),
-    #[error("torrent is not active (must be downloading or seeding)")]
+    #[error("Torrent is not downloading or seeding")]
     TorrentNotActive,
-    #[error("torrent has no metainfo (cannot announce)")]
+    #[error("Torrent has no metadata, so it can't announce")]
     TorrentNoMetainfo,
-    #[error("torrent has no HTTP announce trackers")]
+    #[error("Torrent has no HTTP trackers")]
     NoHttpTrackers,
-    #[error("torrent has no announce URL")]
+    #[error("Torrent has no tracker URL")]
     MissingAnnounceUrl,
-    #[error("seeding loop is already running")]
+    #[error("Seeding is already running")]
     SeedingAlreadyRunning,
-    #[error("engine is shutting down")]
+    #[error("The server is shutting down")]
     EngineShuttingDown,
-    #[error("announce HTTP: {0}")]
+    #[error("Could not announce: {0}")]
     AnnounceHttp(String),
-    #[error("tracker failure: {0}")]
+    #[error("Tracker refused: {0}")]
     TrackerFailure(String),
-    #[error("tracker response bencode: {0}")]
+    #[error("Tracker sent an invalid response: {0}")]
     TrackerBencode(String),
-    #[error("announce query: {0}")]
+    #[error("{0}")]
     PlaceholderBuild(String),
-    #[error("target preset uses a different client profile; delete and re-add the torrent under the new preset to switch identity")]
+    #[error("That preset uses a different client. To switch, delete the torrent and add it again under that preset")]
     PresetClientMismatch,
 }
 
@@ -62,6 +66,8 @@ impl SudoratioError {
             Self::ClientProfileParse(_) => "profile_parse",
             Self::UnknownClientProfile(_) => "unknown_profile",
             Self::ProfileImmutable(_) => "profile_immutable",
+            Self::ClientExists(_) => "client_exists",
+            Self::VersionExists(_) => "version_exists",
             Self::NoActiveClientProfile => "no_active_profile",
             Self::TorrentNotFound => "torrent_not_found",
             Self::PresetNotFound => "preset_not_found",

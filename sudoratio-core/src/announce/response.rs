@@ -129,7 +129,7 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
         .map_err(|e| SudoratioError::TrackerBencode(e.to_string()))?;
     let BValue::Dict(map) = v else {
         return Err(SudoratioError::TrackerBencode(
-            "announce response not a dict".into(),
+            "not a bencoded dictionary".into(),
         ));
     };
     if let Some(BValue::Bytes(b)) = dict_get(&map, "failure reason") {

@@ -135,7 +135,7 @@ fn not_found(id: &str) -> ApiErrorResponse {
         StatusCode::NOT_FOUND,
         Json(ApiErrorBody {
             code: "preset_not_found",
-            message: format!("preset {id:?} not found"),
+            message: format!("There is no preset {id:?}"),
         }),
     )
 }

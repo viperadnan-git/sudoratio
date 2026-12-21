@@ -11,6 +11,8 @@ pub fn status_for(e: &SudoratioError) -> StatusCode {
     match e {
         UnknownClientProfile(_) | TorrentNotFound | PresetNotFound => StatusCode::NOT_FOUND,
         ProfileImmutable(_)
+        | ClientExists(_)
+        | VersionExists(_)
         | SeedingAlreadyRunning
         | EngineShuttingDown
         | TorrentNotActive

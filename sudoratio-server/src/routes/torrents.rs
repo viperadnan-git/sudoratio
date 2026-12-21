@@ -8,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use sudoratio_core::{
-    AnnounceEvent, AnnounceQueryOverrides, ApiErrorBody, MetainfoTorrent, SudoratioError,
-    TorrentFailure, TorrentId, TorrentQuery,
+    AnnounceEvent, AnnounceQueryOverrides, ApiErrorBody, SudoratioError, TorrentFailure, TorrentId,
+    TorrentQuery,
 };
 
 use crate::error::{api_error, ApiErrorResponse};
@@ -202,10 +202,6 @@ pub async fn announces(
     Ok(Json(AnnouncesPage { items, total }))
 }
 
-fn parse_metainfo(bytes: &[u8]) -> anyhow::Result<MetainfoTorrent> {
-    sudoratio_core::parse_metainfo(bytes).map_err(|e| anyhow::anyhow!(e))
-}
-
 pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Response {
     let mut file_bytes: Option<Bytes> = None;
     let mut download_before_seed = false;
@@ -249,12 +245,9 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
     if bytes.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let mut meta = match parse_metainfo(&bytes) {
+    let mut meta = match sudoratio_core::parse_metainfo(&bytes) {
         Ok(m) => m,
-        Err(e) => {
-            tracing::warn!(error = %e, "metainfo parse failed");
-            return StatusCode::BAD_REQUEST.into_response();
-        }
+        Err(e) => return crate::error::api_error(e).into_response(),
     };
     meta.download_before_seed = download_before_seed;
 

@@ -161,17 +161,19 @@ pub struct PresetRegistry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PresetError {
-    #[error("preset {0:?} not found")]
+    #[error("There is no preset {0:?}")]
     NotFound(String),
-    #[error("preset id {0:?} already exists")]
+    #[error("There is already a preset {0:?}")]
     AlreadyExists(String),
-    #[error("preset id {0:?} is invalid: must match [a-z0-9_-]{{1,32}}")]
+    #[error(
+        "The preset ID {0:?} must be 1 to 32 lowercase letters, digits, hyphens or underscores"
+    )]
     InvalidId(String),
-    #[error("cannot delete the default preset")]
+    #[error("The default preset can't be deleted")]
     DeleteDefault,
-    #[error("preset {0:?} has torrents; specify reassign_to or move them first")]
+    #[error("The preset {0:?} still has torrents. Move them to another preset first")]
     HasTorrents(String),
-    #[error("reassign target uses a different client profile; pick a same-client target or delete the torrents first")]
+    #[error("That preset uses a different client. Pick one with the same client, or delete the torrents first")]
     ReassignClientMismatch,
 }
 

@@ -41,11 +41,14 @@ struct InfoFile {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<MetainfoTorrent, SudoratioError> {
-    let top: Top = serde_bencode::from_bytes(bytes)
-        .map_err(|e| SudoratioError::PlaceholderBuild(format!("bencode metainfo: {e}")))?;
+    let top: Top = serde_bencode::from_bytes(bytes).map_err(|e| {
+        SudoratioError::PlaceholderBuild(format!("This is not a valid .torrent file: {e}"))
+    })?;
 
     let info_bytes = locate_info_dict_bytes(bytes).ok_or_else(|| {
-        SudoratioError::PlaceholderBuild("metainfo: 'info' dict not found".into())
+        SudoratioError::PlaceholderBuild(
+            "This is not a valid .torrent file: it has no info section".into(),
+        )
     })?;
     let info_hash_bytes: [u8; 20] = Sha1::digest(info_bytes).into();
     let info_hash = hex::encode(info_hash_bytes);
@@ -58,14 +61,14 @@ pub fn parse(bytes: &[u8]) -> Result<MetainfoTorrent, SudoratioError> {
     };
     if size == 0 {
         return Err(SudoratioError::PlaceholderBuild(
-            "metainfo: zero total size".into(),
+            "This torrent has no files, or they are all empty".into(),
         ));
     }
     let piece_len = info.piece_length.max(1);
     let total_pieces = size.div_ceil(piece_len) as usize;
     if info.pieces.len() != total_pieces * 20 {
         return Err(SudoratioError::PlaceholderBuild(format!(
-            "metainfo: pieces length {} != {} pieces × 20",
+            "This .torrent file is damaged: it has {} bytes of piece hashes for {} pieces",
             info.pieces.len(),
             total_pieces
         )));
@@ -114,10 +117,12 @@ pub fn parse(bytes: &[u8]) -> Result<MetainfoTorrent, SudoratioError> {
 }
 
 fn decode_value<T: serde::de::DeserializeOwned>(v: &Bv) -> Result<T, SudoratioError> {
-    let buf = serde_bencode::to_bytes(v)
-        .map_err(|e| SudoratioError::PlaceholderBuild(format!("bencode reencode: {e}")))?;
-    serde_bencode::from_bytes(&buf)
-        .map_err(|e| SudoratioError::PlaceholderBuild(format!("bencode info: {e}")))
+    let buf = serde_bencode::to_bytes(v).map_err(|e| {
+        SudoratioError::PlaceholderBuild(format!("This is not a valid .torrent file: {e}"))
+    })?;
+    serde_bencode::from_bytes(&buf).map_err(|e| {
+        SudoratioError::PlaceholderBuild(format!("This is not a valid .torrent file: {e}"))
+    })
 }
 
 /// Find the byte range of the top-level `info` dict in a bencoded `.torrent` file.
