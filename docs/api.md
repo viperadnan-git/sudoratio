@@ -58,7 +58,7 @@ A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`)
 | `POST` | `/presets` | Create: `name`, `color`, optional `id` and `policy` |
 | `GET` | `/presets/defaults` | Default policy |
 | `GET` | `/presets/{id}` | Get one |
-| `PATCH` | `/presets/{id}` | Change `name`, `color` or any [`policy` field](configuration.md#presets) |
+| `PATCH` | `/presets/{id}` | Change `name`, `color` or any [`policy` field](configuration.md#presets). `null` clears `client_profile_id` |
 | `DELETE` | `/presets/{id}` | Delete. Query: `reassign_to`, required if it has torrents |
 
 ## Client profiles

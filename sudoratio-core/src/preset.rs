@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const DEFAULT_PRESET_ID: &str = "default";
 
@@ -45,6 +45,15 @@ impl Default for PresetPolicy {
     }
 }
 
+/// Without this, serde reads `null` as "not in the patch".
+pub(crate) fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(d).map(Some)
+}
+
 /// Patch type for `Engine::update_preset`. Each `Some(_)` overwrites; bounds are normalized
 /// (min ≤ max) by `PresetRegistry::update`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -60,7 +69,7 @@ pub struct PresetPolicyUpdate {
     pub min_swarm_seeders_to_seed: Option<u32>,
     pub max_announce_jitter: Option<u32>,
     /// Outer Option = "field present in patch"; inner = `None` (clear) vs `Some(id)` (set).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub client_profile_id: Option<Option<String>>,
 }
 
@@ -391,6 +400,21 @@ mod tests {
             r.remove(DEFAULT_PRESET_ID),
             Err(PresetError::DeleteDefault)
         ));
+    }
+
+    #[test]
+    fn null_clears_the_client_and_leaving_it_out_keeps_it() {
+        let r = PresetRegistry::new();
+        let p = r.ensure_default();
+        let patch = |json: &str| {
+            r.apply_policy(DEFAULT_PRESET_ID, serde_json::from_str(json).unwrap())
+                .unwrap();
+            p.policy.load().client_profile_id.clone()
+        };
+        let client = Some("a@1".to_string());
+        assert_eq!(patch(r#"{"client_profile_id": "a@1"}"#), client);
+        assert_eq!(patch("{}"), client);
+        assert_eq!(patch(r#"{"client_profile_id": null}"#), None);
     }
 
     #[test]

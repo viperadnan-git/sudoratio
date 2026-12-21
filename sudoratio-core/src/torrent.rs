@@ -333,7 +333,6 @@ pub struct TorrentRuntime {
     pub last_min_interval_seconds: u32,
     pub last_successful_announce_unix_ms: u64,
     pub consecutive_fails: u32,
-    #[serde(default)]
     pub tracker_key: Option<String>,
 }
 
@@ -402,14 +401,9 @@ pub struct Torrent {
     /// Lower runs first when promoting from `Queued`; stable across pause/resume.
     pub queue_position: u32,
     /// Owning preset id (`default` for the built-in).
-    #[serde(default = "default_preset_id_str")]
     pub preset_id: String,
     #[serde(skip, default)]
     pub runtime: TorrentRuntime,
-}
-
-fn default_preset_id_str() -> String {
-    crate::preset::DEFAULT_PRESET_ID.into()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -578,7 +572,7 @@ impl TorrentEntry {
         tiers.get(tier).and_then(|t| t.get(intra)).cloned()
     }
 
-    /// (tier_index, intra_index) — for trace/persistence. Encodes as a flat index for legacy code.
+    /// (tier_index, intra_index)
     pub(crate) fn tracker_position(&self) -> (usize, usize) {
         let s = self.state.lock();
         (s.tier_index, s.intra_index)

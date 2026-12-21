@@ -6,6 +6,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::config::EngineConfig;
+use crate::preset::present;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigResponse {
@@ -57,14 +58,21 @@ impl ConfigResponse {
 
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct ConfigUpdate {
+    #[serde(default, deserialize_with = "present")]
     pub announce_port: Option<Option<u16>>,
     pub bandwidth_tick_ms: Option<u64>,
     pub max_concurrent_announces: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
     pub http_tracker_connect_timeout_secs: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "present")]
     pub http_tracker_request_timeout_secs: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "present")]
     pub http_tracker_max_idle_per_host: Option<Option<usize>>,
+    #[serde(default, deserialize_with = "present")]
     pub http_tracker_max_redirects: Option<Option<usize>>,
+    #[serde(default, deserialize_with = "present")]
     pub http_tracker_tcp_keepalive_secs: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "present")]
     pub http_tracker_pool_idle_timeout_secs: Option<Option<u64>>,
 }
 
@@ -121,4 +129,22 @@ pub fn load(path: &Path) -> anyhow::Result<EngineConfig> {
     let mut cfg = EngineConfig::default();
     patch.apply(&mut cfg);
     Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_clears_a_setting_and_a_missing_one_is_kept() {
+        let mut cfg = EngineConfig::default();
+        let mut patch = |json: &str| {
+            let update: ConfigUpdate = serde_json::from_str(json).unwrap();
+            update.apply(&mut cfg);
+            (cfg.announce_port, cfg.http_tracker.request_timeout_secs)
+        };
+        let set = r#"{"announce_port": 1, "http_tracker_request_timeout_secs": 2}"#;
+        assert_eq!(patch(set), (Some(1), Some(2)));
+        assert_eq!(patch(r#"{"announce_port": null}"#), (None, Some(2)));
+    }
 }
