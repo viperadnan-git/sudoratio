@@ -332,6 +332,18 @@ impl Engine {
         self.presets.get(id)
     }
 
+    /// A preset may keep a client that is missing, but not choose one.
+    fn check_new_client(
+        &self,
+        new: Option<&String>,
+        old: Option<&String>,
+    ) -> Result<(), PresetError> {
+        match new.filter(|id| new != old && !self.has_client(id)) {
+            Some(id) => Err(PresetError::UnknownClient(id.clone())),
+            None => Ok(()),
+        }
+    }
+
     pub async fn create_preset(
         &self,
         id: Option<String>,
@@ -339,6 +351,7 @@ impl Engine {
         color: String,
         policy: PresetPolicy,
     ) -> Result<Arc<Preset>, PresetError> {
+        self.check_new_client(policy.client_profile_id.as_ref(), None)?;
         let preset = self.presets.create(id, name, color, policy)?;
         self.persist_preset(&preset);
         Ok(preset)
@@ -407,6 +420,11 @@ impl Engine {
             .presets
             .get(id)
             .map(|p| (*p.policy.load_full()).clone());
+        if let Some(client) = &patch.client_profile_id {
+            let old = prev_policy.as_ref();
+            let old = old.and_then(|p| p.client_profile_id.as_ref());
+            self.check_new_client(client.as_ref(), old)?;
+        }
         let before = if keep_clients && patch.client_profile_id.is_some() {
             self.followed_clients()
         } else {
@@ -1865,8 +1883,21 @@ peer_id.prefix = "-qB5990-"
         pin(&engine, "deluge@2.2.0").await;
         assert_eq!(usable().as_deref(), Some("deluge@2.2.0"));
 
-        pin(&engine, "qbittorrent@5.9.9").await;
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        let missing = PresetPolicyUpdate {
+            client_profile_id: Some(Some("qbittorrent@5.9.9".into())),
+            ..Default::default()
+        };
+        let chosen = engine.update_preset_policy(default, missing.clone(), false);
+        assert!(chosen.await.is_err());
+        engine
+            .presets
+            .apply_policy(default, missing.clone())
+            .unwrap();
         assert_eq!(usable(), None);
+        // Saving the preset again with the same client is fine.
+        let kept = engine.update_preset_policy(default, missing, false);
+        kept.await.unwrap();
         let renamed = engine
             .rename_preset(crate::preset::DEFAULT_PRESET_ID, Some("x".into()), None)
             .await

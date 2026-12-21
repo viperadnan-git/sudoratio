@@ -205,6 +205,8 @@ pub enum PresetError {
     InvalidId(String),
     #[error("The proxy must be a URL like socks5h://host:1080 or http://user:password@host:8080")]
     InvalidProxy,
+    #[error("There is no client {0:?}")]
+    UnknownClient(String),
     #[error("The default preset can't be deleted")]
     DeleteDefault,
     #[error("The preset {0:?} still has torrents. Move them to another preset first")]
