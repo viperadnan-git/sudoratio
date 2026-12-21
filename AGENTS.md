@@ -18,7 +18,7 @@ cargo test --workspace --locked
 cd web && bun run check && bun run tsc --noEmit && bun run test && bun run build
 
 # One test, by name substring
-cargo test -p sudoratio-core random_pool_with_checksum_known_vectors
+cargo test -p sudoratio-core checksum_known_vectors
 ```
 
 - Use `bun` for everything in `web/`. `bun run check --write` fixes formatting and import order. Frontend tests cover the helpers in `web/src/lib` only.

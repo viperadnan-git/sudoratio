@@ -88,8 +88,11 @@ use sudoratio_core::{parse_metainfo, Engine, EngineConfig};
 
 async fn run() -> anyhow::Result<()> {
     // Use None instead of a path to keep everything in memory.
-    let engine = Engine::new(EngineConfig::default(), Some("./data".into())).await?;
-    engine.set_active_profile("qbittorrent@5.3.1".into()).await?;
+    let config = EngineConfig {
+        default_client: "qbittorrent@5.3.1".into(),
+        ..Default::default()
+    };
+    let engine = Engine::new(config, Some("./data".into())).await?;
     engine.start_peer_listener("[::]:51413".parse()?).await?;
 
     let mut announces = engine.subscribe_announces();
