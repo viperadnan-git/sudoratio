@@ -630,11 +630,13 @@ mod tests {
         for _ in 0..MAX_ANNOUNCES + 3 {
             db.append_announce(&hash, &trace).unwrap();
         }
-        let seqs = |before| {
-            let (items, total) = db.read_announces(&hash, 2, before, None).unwrap();
+        let page = |before, after| {
+            let (items, total) = db.read_announces(&hash, 2, before, after).unwrap();
             (items.iter().map(|a| a.seq).collect::<Vec<_>>(), total)
         };
+        let seqs = |before| page(before, None);
         assert_eq!(seqs(None), (vec![502, 501], 500));
+        assert_eq!(page(None, Some(501)), (vec![502], 500));
         assert_eq!(seqs(Some(5)), (vec![4, 3], 500));
         assert_eq!(seqs(Some(3)), (vec![], 500));
 

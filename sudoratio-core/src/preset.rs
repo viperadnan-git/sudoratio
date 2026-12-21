@@ -414,21 +414,12 @@ mod tests {
     }
 
     #[test]
-    fn ensure_default_is_idempotent() {
+    fn default_is_made_once_and_stays() {
         let r = PresetRegistry::new();
-        let a = r.ensure_default();
-        let b = r.ensure_default();
-        assert!(Arc::ptr_eq(&a, &b));
-    }
-
-    #[test]
-    fn cannot_delete_default() {
-        let r = PresetRegistry::new();
-        r.ensure_default();
-        assert!(matches!(
-            r.remove(DEFAULT_PRESET_ID),
-            Err(PresetError::DeleteDefault)
-        ));
+        let default = r.ensure_default();
+        assert!(Arc::ptr_eq(&default, &r.ensure_default()));
+        let removed = r.remove(DEFAULT_PRESET_ID);
+        assert!(matches!(removed, Err(PresetError::DeleteDefault)));
     }
 
     #[test]

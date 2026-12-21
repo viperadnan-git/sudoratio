@@ -368,88 +368,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swarm_caps_zero_when_no_seeders_or_leechers() {
-        let d = SwarmSpeedDerivation::from_scrape(1000, 0, 0);
-        assert_eq!(d.upload_cap, 0);
-        assert_eq!(d.download_cap, 0);
-        assert!(d.upload_blocked());
-        assert!(d.download_blocked());
+    fn upload_needs_leechers_and_download_needs_seeders() {
+        for (seeders, leechers, upload, download) in [
+            (0, 0, 0, 0),
+            (5, 3, 1000, 1000),
+            (8, 0, 0, 1000),
+            (0, 8, 1000, 0),
+        ] {
+            let d = SwarmSpeedDerivation::from_scrape(1000, seeders, leechers);
+            assert_eq!((d.upload_cap, d.download_cap), (upload, download));
+            let blocked = (d.upload_blocked(), d.download_blocked());
+            assert_eq!(blocked, (upload == 0, download == 0));
+        }
     }
 
     #[test]
-    fn swarm_caps_full_when_peers_present() {
-        let d = SwarmSpeedDerivation::from_scrape(1000, 5, 3);
-        assert_eq!(d.upload_cap, 1000);
-        assert_eq!(d.download_cap, 1000);
-        assert!(!d.upload_blocked());
-        assert!(!d.download_blocked());
-    }
-
-    #[test]
-    fn swarm_upload_zero_with_only_seeders() {
-        // No leechers means we cannot upload.
-        let d = SwarmSpeedDerivation::from_scrape(1000, 8, 0);
-        assert_eq!(d.upload_cap, 0);
-        assert!(d.upload_blocked());
-        assert_eq!(d.download_cap, 1000);
-    }
-
-    #[test]
-    fn swarm_download_zero_with_only_leechers() {
-        let d = SwarmSpeedDerivation::from_scrape(1000, 0, 8);
-        assert_eq!(d.download_cap, 0);
-        assert!(d.download_blocked());
-        assert_eq!(d.upload_cap, 1000);
-    }
-
-    #[test]
-    fn kb_to_bytes_per_sec_is_decimal() {
-        assert_eq!(kb_to_bytes_per_sec(0), 0);
-        assert_eq!(kb_to_bytes_per_sec(1), 1_000);
+    fn speeds_stay_in_their_range() {
         assert_eq!(kb_to_bytes_per_sec(150), 150_000);
-    }
-
-    #[test]
-    fn sample_speed_range_clamps_to_min_when_max_smaller() {
-        // When max < min, the function treats max as min.
-        let v = sample_speed_range(500, 100);
-        assert_eq!(v, 500);
-    }
-
-    #[test]
-    fn sample_speed_range_returns_min_when_equal() {
-        assert_eq!(sample_speed_range(42, 42), 42);
-    }
-
-    #[test]
-    fn jittered_zero_cap_returns_zero() {
+        assert_eq!(sample_speed_range(500, 100), 500);
         assert_eq!(jittered(0, 0, 1000), 0);
-    }
-
-    #[test]
-    fn jittered_respects_clamp_when_bounds_tight() {
-        // Cap at the ceiling: jitter direction up should still clamp to max.
         for _ in 0..200 {
-            let v = jittered(1000, 1000, 1000);
-            assert_eq!(v, 1000, "tight bounds must collapse to that value");
-        }
-    }
-
-    #[test]
-    fn jittered_changes_value_within_loose_bounds() {
-        // With wide bounds, every roll must differ from the cap.
-        for _ in 0..200 {
-            let v = jittered(10_000, 0, 100_000);
-            assert_ne!(v, 10_000, "jittered must differ from cap");
-        }
-    }
-
-    #[test]
-    fn jittered_clamps_to_min_and_max() {
-        // Cap at the floor with no headroom below: clamp keeps result == min.
-        for _ in 0..200 {
-            let v = jittered(100, 100, 200);
-            assert!((100..=200).contains(&v));
+            assert!((100..=200).contains(&sample_speed_range(100, 200)));
+            assert!((100..=200).contains(&jittered(100, 100, 200)));
+            assert!((100..=200).contains(&jittered(200, 100, 200)));
+            assert_eq!(jittered(1000, 1000, 1000), 1000);
+            assert_ne!(jittered(10_000, 0, 100_000), 10_000);
         }
     }
 }

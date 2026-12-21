@@ -210,49 +210,26 @@ mod tests {
     }
 
     #[test]
-    fn parses_compact_v4_peers() {
-        // Two peers: 192.168.1.1:6881, 10.0.0.5:51413
-        // ports BE: 6881 = 0x1AE1, 51413 = 0xC8D5
-        let mut body: Vec<u8> = b"d8:intervali1800e5:peers12:".to_vec();
-        body.extend_from_slice(&[192, 168, 1, 1, 0x1A, 0xE1]);
-        body.extend_from_slice(&[10, 0, 0, 5, 0xC8, 0xD5]);
-        body.push(b'e');
-        let p = parse_tracker_announce(&body).unwrap();
-        assert_eq!(p.peers.len(), 2);
-        assert_eq!(p.peers[0].to_string(), "192.168.1.1:6881");
-        assert_eq!(p.peers[1].to_string(), "10.0.0.5:51413");
-    }
-
-    #[test]
-    fn parses_dict_peers() {
-        // d8:intervali1800e5:peersld2:ip9:127.0.0.14:porti6881eeee
-        let body = b"d8:intervali1800e5:peersld2:ip9:127.0.0.14:porti6881eeee";
-        let p = parse_tracker_announce(body).unwrap();
-        assert_eq!(p.peers.len(), 1);
-        assert_eq!(p.peers[0].to_string(), "127.0.0.1:6881");
-    }
-
-    #[test]
-    fn parses_compact_v6_peers() {
-        // peers6: one IPv6 peer ::1 port 6881
-        let mut body: Vec<u8> = b"d8:intervali1800e6:peers618:".to_vec();
-        body.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-        body.extend_from_slice(&[0x1A, 0xE1]);
-        body.push(b'e');
-        let p = parse_tracker_announce(&body).unwrap();
-        assert_eq!(p.peers.len(), 1);
-        assert_eq!(p.peers[0].to_string(), "[::1]:6881");
-    }
-
-    #[test]
-    fn ignores_garbage_compact_remainder() {
-        // 13 bytes (not divisible by 6) — the last partial chunk is dropped silently.
-        let mut body: Vec<u8> = b"d8:intervali1800e5:peers13:".to_vec();
-        body.extend_from_slice(&[192, 168, 1, 1, 0x1A, 0xE1]);
-        body.extend_from_slice(&[10, 0, 0, 5, 0xC8, 0xD5]);
-        body.push(0xff); // dangling
-        body.push(b'e');
-        let p = parse_tracker_announce(&body).unwrap();
-        assert_eq!(p.peers.len(), 2);
+    fn peers_are_read_in_every_form() {
+        for (peers, want) in [
+            // Compact, with a stray byte at the end.
+            (
+                &b"5:peers13:\xc0\xa8\x01\x01\x1a\xe1\x0a\x00\x00\x05\xc8\xd5\xff"[..],
+                &["192.168.1.1:6881", "10.0.0.5:51413"][..],
+            ),
+            (
+                b"6:peers618:\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\x1a\xe1",
+                &["[::1]:6881"],
+            ),
+            (
+                b"5:peersld2:ip9:127.0.0.14:porti6881eee",
+                &["127.0.0.1:6881"],
+            ),
+        ] {
+            let body = [b"d8:intervali1800e", peers, b"e"].concat();
+            let got = parse_tracker_announce(&body).unwrap().peers;
+            let got: Vec<_> = got.iter().map(ToString::to_string).collect();
+            assert_eq!(got, want);
+        }
     }
 }

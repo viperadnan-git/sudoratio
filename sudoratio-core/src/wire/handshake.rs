@@ -73,18 +73,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_garbage() {
-        let mut buf = [0u8; HANDSHAKE_LEN];
-        buf[0] = 19;
-        buf[1..20].copy_from_slice(b"NotBitTorrent      ");
-        assert!(Handshake::decode(&buf).is_err());
-    }
-
-    #[test]
-    fn rejects_wrong_pstr_len() {
-        let mut buf = [0u8; HANDSHAKE_LEN];
-        buf[0] = 18;
-        buf[1..20].copy_from_slice(PROTOCOL);
-        assert!(Handshake::decode(&buf).is_err());
+    fn other_protocols_are_refused() {
+        for (len, name) in [(19, b"NotBitTorrent      "), (18, PROTOCOL)] {
+            let mut buf = [0u8; HANDSHAKE_LEN];
+            buf[0] = len;
+            buf[1..20].copy_from_slice(name);
+            assert!(Handshake::decode(&buf).is_err());
+        }
     }
 }

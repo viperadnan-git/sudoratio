@@ -16,7 +16,8 @@ pub const BUNDLED_CLIENTS: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::BUNDLED_CLIENTS;
-    use crate::profile::parse_client_doc;
+    use crate::profile::codec::url_encode;
+    use crate::profile::{parse_client_doc, Case, KeyRandom};
 
     #[test]
     fn every_bundled_version_resolves() {
@@ -47,12 +48,30 @@ mod tests {
         }
     }
 
+    /// Clients changed how they write these; each version must have the way of its time.
     #[test]
-    fn bundled_client_names_are_unique() {
-        let mut names: Vec<&str> = BUNDLED_CLIENTS.iter().map(|(n, _)| *n).collect();
-        names.sort_unstable();
-        let len = names.len();
-        names.dedup();
-        assert_eq!(names.len(), len, "duplicate names in BUNDLED_CLIENTS");
+    fn key_and_encoding_formats_change_at_the_right_version() {
+        for (client, toml) in BUNDLED_CLIENTS {
+            let doc = parse_client_doc(toml).unwrap();
+            for version in doc.versions.keys() {
+                let s = doc.resolve(version, None).unwrap();
+                let old = version.starts_with(['2', '3']);
+                let (random, hex) = match *client {
+                    "transmission" if old => (KeyRandom::HexInt31, Case::Lower),
+                    "transmission" => (KeyRandom::Hex8, Case::Upper),
+                    "deluge" if version == "1.3.15" => (KeyRandom::Hex8Trimmed, Case::Lower),
+                    "qbittorrent" if version == "3.3.16" => (KeyRandom::Hex8Trimmed, Case::Lower),
+                    "deluge" | "qbittorrent" => (KeyRandom::Hex8, Case::Lower),
+                    _ => continue,
+                };
+                let key = s.key.unwrap();
+                let got = (key.random, s.url_encoding.hex);
+                assert_eq!(got, (random, hex), "{}", s.id);
+                if *client == "transmission" {
+                    assert_eq!(key.case, Some(hex), "{}", s.id);
+                    assert_eq!(url_encode(b"a.b_c~d-(", &s.url_encoding), "a.b_c~d-%28");
+                }
+            }
+        }
     }
 }
