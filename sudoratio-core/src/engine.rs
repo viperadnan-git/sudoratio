@@ -749,17 +749,12 @@ impl Engine {
 
     /// The caller must hold `client_edits`.
     async fn remove_client_file(self: &Arc<Self>, client: &str) -> anyhow::Result<()> {
-        let removed = self.remove_client(client);
-        let file_deleted = match self.data_dir.clone() {
-            Some(dir) => crate::profile_store::delete(&dir, client)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "client file delete failed");
-                    false
-                }),
+        // Deleted first: if that fails, the client stays as it is.
+        let file_deleted = match &self.data_dir {
+            Some(dir) => crate::profile_store::delete(dir, client).await?,
             None => false,
         };
-        let removed = match removed {
+        let removed = match self.remove_client(client) {
             // The file exists but none of it could be loaded.
             Err(_) if file_deleted => Vec::new(),
             r => r?,
@@ -1982,6 +1977,29 @@ peer_id.prefix = "-qB5990-"
         assert!(save(None, "other").await.is_err());
         let has = |id| engine.has_client(id);
         assert!(has("deluge@mine") && !has("deluge@mine2") && !has("deluge@other"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_changes_nothing() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        let added = engine.save_client_version("deluge", None, "mine", MINE);
+        added.await.unwrap();
+        pin(&engine, "deluge@mine").await;
+        // A directory in place of the file can't be deleted as one.
+        let file = dir.path().join("clients/deluge.toml");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(engine.remove_user_client_doc("deluge").await.is_err());
+        let last = engine.delete_client_version("deluge", "mine").await;
+        assert!(last.is_err() && engine.has_client("deluge@mine"));
+        let preset = engine.get_preset(crate::preset::DEFAULT_PRESET_ID).unwrap();
+        let pinned = preset.policy.load().client_profile_id.clone();
+        assert_eq!(pinned.as_deref(), Some("deluge@mine"));
+
+        std::fs::remove_dir(&file).unwrap();
+        engine.remove_user_client_doc("deluge").await.unwrap();
+        assert!(!engine.has_client("deluge@mine"));
     }
 
     #[tokio::test]
