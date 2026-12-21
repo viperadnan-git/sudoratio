@@ -193,7 +193,9 @@ Each entry holds the full request and response, including failures. Results are 
 
 ## Limitations
 
-Allow for these when you design an experiment or compare results with a real client.
+Announces were compared with captures from Deluge 2.2.0, qBittorrent 5.2.3, Transmission 4.1.5 and rTorrent 0.16.30. Other profiles have not been checked against a running client.
+
+Allow for these differences when you design an experiment or compare results with a real client.
 
 | Area | Difference from a real client |
 | --- | --- |
@@ -202,5 +204,7 @@ Allow for these when you design an experiment or compare results with a real cli
 | **Handshake** | Only the peer ID comes from the profile. The reserved bits are the same for every client. |
 | **TLS** | The handshake is that of the system's TLS library, not the named client. |
 | **HTTP** | HTTP/1.1 only. The HTTP library adds `Accept`, which libtorrent clients do not send. The recorded history leaves out `Host` and this `Accept`. |
+| **Restarts** | Totals continue from where they were; Deluge, qBittorrent, Transmission and rTorrent start again from zero. rTorrent also keeps its `key`, which changes here. |
+| **Scrape** | Never sent. Transmission sends it. |
 | **Speeds** | Random within a range. Congestion, disk limits and individual peers are not modelled. |
 | **Timing** | Follows the tracker's interval plus jitter. A real client also announces in response to user and network activity. |

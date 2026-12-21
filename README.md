@@ -4,7 +4,7 @@
 
 # sudoratio
 
-**A self-hosted BitTorrent tracker-protocol simulator and research toolkit, with a modern web UI.**
+**A self-hosted BitTorrent client simulator for testing trackers, with a modern web UI.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.95+-orange.svg?style=flat-square)](https://www.rust-lang.org)
