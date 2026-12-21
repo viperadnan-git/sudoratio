@@ -95,25 +95,25 @@ async fn probe_family(label: &str, addr: Option<SocketAddr>, port: u16) -> Famil
             .get(&url)
             .header("accept", "application/json")
             .send()
-            .await?;
-        let status = resp.status();
-        let body = resp.json::<IfconfigPortResp>().await?;
-        Ok::<_, reqwest::Error>((status, body))
+            .await?
+            .error_for_status()?;
+        resp.json::<IfconfigPortResp>().await
     };
     match tokio::time::timeout(PROBE_TIMEOUT, fut).await {
-        Ok(Ok((status, body))) if status.is_success() => FamilyResult {
+        Ok(Ok(body)) => FamilyResult {
             reachable: body.reachable,
             public_ip: Some(body.ip),
             error: None,
         },
-        Ok(Ok((status, _))) => error_result(format!("upstream HTTP {status}")),
         Ok(Err(e)) => error_result(classify_reqwest_error(&e, label)),
         Err(_) => error_result("timeout".into()),
     }
 }
 
 fn classify_reqwest_error(e: &reqwest::Error, label: &str) -> String {
-    if e.is_connect() {
+    if let Some(status) = e.status() {
+        format!("upstream HTTP {status}")
+    } else if e.is_connect() {
         format!("no route ({label})")
     } else if e.is_timeout() {
         "timeout".into()
@@ -137,4 +137,24 @@ fn unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_error_status_is_reported() {
+        let resp = axum::http::Response::builder()
+            .status(429)
+            .body("not json")
+            .unwrap();
+        let err = reqwest::Response::from(resp)
+            .error_for_status()
+            .unwrap_err();
+        assert_eq!(
+            classify_reqwest_error(&err, "IPv4"),
+            "upstream HTTP 429 Too Many Requests"
+        );
+    }
 }
