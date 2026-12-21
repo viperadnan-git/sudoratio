@@ -6,7 +6,7 @@ use std::io;
 use num_bigint::BigUint;
 use rand::RngExt;
 use sha1::{Digest, Sha1};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use super::handshake::{PROTOCOL, PROTOCOL_LEN};
 
@@ -98,7 +98,8 @@ impl KeyPair {
 
 /// A peer connection, encrypted or not.
 pub(super) struct Conn<S> {
-    io: S,
+    /// Buffered because padding is read byte by byte. Small, as idle connections keep it.
+    io: BufReader<S>,
     /// Decrypted bytes that arrived during negotiation.
     ahead: Vec<u8>,
     rx: Option<Rc4>,
@@ -108,7 +109,7 @@ pub(super) struct Conn<S> {
 impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     pub(super) fn plaintext(io: S) -> Self {
         Self {
-            io,
+            io: BufReader::with_capacity(1024, io),
             ahead: Vec::new(),
             rx: None,
             tx: None,
