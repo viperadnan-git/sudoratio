@@ -1,16 +1,17 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Check, ChevronDown, Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { DiffList, type DiffListItem } from "@/components/diff-list";
+import { DiscardDialog } from "@/components/discard-dialog";
 import { PageHeader } from "@/components/page-header";
+import { SaveConfirmDialog } from "@/components/save-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardRows,
   CardTitle,
@@ -37,7 +38,15 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useLast } from "@/hooks/use-last";
+import { errorMessage } from "@/lib/api";
 import {
+  type Client,
+  clientLabel,
+  clientName,
+  groupByClient,
+} from "@/lib/clients";
+import {
+  clientSourceQuery,
   useActivateVariant,
   useClientSource,
   useDeleteClient,
@@ -55,10 +64,8 @@ type EditorMode = "create" | "clone" | "edit" | "extend";
 interface EditorTarget {
   mode: EditorMode;
   initialToml: string;
-  /** Client name whose source seeds the editor (clone/edit); null for create/extend. */
-  originalClient: string | null;
-  /** Bundled client name being extended (extend mode only). */
-  extendingClient?: string;
+  /** The client being cloned, edited or extended. */
+  client?: string;
 }
 
 /* ──────────────────────────── page ──────────────────────────── */
@@ -82,27 +89,27 @@ function ClientsPage() {
 
   const clients = useMemo(() => groupByClient(list), [list]);
 
-  // Phones expand one client at a time and may collapse it; wide screens always show one.
-  const shown = clients.find((c) => c.client === selectedClient) ?? clients[0];
+  // Phones expand one client at a time and may collapse it; wide screens keep the last one.
+  const lastSelected = useLast(selectedClient ?? null);
+  const shown = clients.find((c) => c.client === lastSelected) ?? clients[0];
 
   const onCloneFromSource = (client: string, source: string) =>
     setEditorTarget({
       mode: "clone",
       initialToml: source,
-      originalClient: client,
+      client,
     });
   const onEditFromSource = (client: string, source: string) =>
     setEditorTarget({
       mode: "edit",
       initialToml: source,
-      originalClient: client,
+      client,
     });
   const onExtendBundled = (client: string) =>
     setEditorTarget({
       mode: "extend",
       initialToml: extensionTemplate(client),
-      originalClient: null,
-      extendingClient: client,
+      client,
     });
 
   const variantsProps = {
@@ -118,7 +125,19 @@ function ClientsPage() {
     <>
       <PageHeader
         title="Clients"
-        description="The torrent client trackers see when you announce."
+        description={
+          active ? (
+            <>
+              Trackers see{" "}
+              <span className="text-foreground tabular-nums">
+                {clientLabel(active)}
+              </span>
+              , unless a preset has its own client.
+            </>
+          ) : (
+            "The torrent client trackers see when you announce."
+          )
+        }
       >
         <Button
           variant="outline"
@@ -126,7 +145,6 @@ function ClientsPage() {
             setEditorTarget({
               mode: "create",
               initialToml: TEMPLATE_TOML,
-              originalClient: null,
             })
           }
         >
@@ -134,70 +152,53 @@ function ClientsPage() {
         </Button>
       </PageHeader>
 
-      <Card className="mb-4">
-        <CardHeader>
-          <CardTitle className="text-muted-foreground">Announcing as</CardTitle>
-          <p className="text-4xl leading-tight break-words md:text-6xl">
-            {active ? active.client : "No client"}{" "}
-            <span className="text-muted-foreground tabular-nums">
-              {active?.version}
-            </span>
-          </p>
-          <CardDescription>
-            {active
-              ? "Used by every preset that does not choose its own client."
-              : "Activate a version below to start announcing."}
-          </CardDescription>
-        </CardHeader>
-      </Card>
-
       {clients.length === 0 ? (
         <Empty className="py-16">
           <EmptyHeader>
             <EmptyTitle>
-              {profiles.isLoading ? "Loading clients…" : "No clients yet"}
+              {profiles.isError
+                ? "Could not load clients"
+                : profiles.data
+                  ? "No clients yet"
+                  : "Loading clients…"}
             </EmptyTitle>
-            {!profiles.isLoading && (
+            {profiles.data && (
               <EmptyDescription>
                 Create one from a TOML file to start announcing.
               </EmptyDescription>
             )}
           </EmptyHeader>
+          {profiles.isError && (
+            <Button variant="secondary" onClick={() => profiles.refetch()}>
+              Try again
+            </Button>
+          )}
         </Empty>
       ) : (
-        <div className="items-start gap-4 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-          <ul className="max-md:-mx-4 max-md:divide-y max-md:border-y md:grid md:gap-3">
-            {clients.map((c) => {
-              const expanded = selectedClient === c.client;
-              return (
+        <div className="items-start gap-4 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+          <Card bleed className="py-0">
+            <ul className="divide-y max-md:border-y">
+              {clients.map((c) => (
                 <Collapsible
                   key={c.client}
                   asChild
-                  open={expanded}
+                  open={selectedClient === c.client}
                   onOpenChange={(v) => setPicked(v ? c.client : null)}
                 >
                   <li>
-                    <Card
-                      bleed
-                      className={cn(
-                        "gap-0 py-0 max-md:mx-0",
-                        c === shown && "lg:raised",
-                      )}
-                    >
-                      <ClientButton c={c} />
-                      <CollapsibleContent className="pb-5 lg:hidden">
-                        <ClientVariants c={c} {...variantsProps} />
-                      </CollapsibleContent>
-                    </Card>
+                    <ClientButton c={c} shown={c === shown} />
+                    <CollapsibleContent className="pb-5 md:hidden">
+                      <ClientVariants c={c} {...variantsProps} />
+                    </CollapsibleContent>
                   </li>
                 </Collapsible>
-              );
-            })}
-          </ul>
+              ))}
+            </ul>
+          </Card>
           {shown && (
-            <Card className="sticky top-24 hidden lg:flex">
+            <Card className="sticky top-24 hidden md:flex">
               <CardHeader>
-                <CardTitle className="text-xl">{shown.client}</CardTitle>
+                <CardTitle>{clientName(shown.client)}</CardTitle>
                 <CardAction>
                   <Badge>{originLabel(shown)}</Badge>
                 </CardAction>
@@ -245,12 +246,20 @@ function originLabel(c: Client): string {
   return c.hasBundled ? "Built in, extended" : "Yours";
 }
 
-function ClientButton({ c }: { c: Client }) {
+/** `shown` marks the client in the panel beside the list, which phones don't have. */
+function ClientButton({ c, shown }: { c: Client; shown: boolean }) {
   const activeVariant = c.variants.find((p) => p.active);
   return (
-    <CollapsibleTrigger className="group flex min-h-18 w-full items-center gap-3 px-4 py-3 md:rounded-3xl md:px-5 text-left transition-colors hover:bg-muted/60 -outline-offset-2">
+    <CollapsibleTrigger
+      className={cn(
+        "group flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/60 -outline-offset-2 md:px-5",
+        shown && "md:bg-accent md:hover:bg-accent",
+      )}
+    >
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-base font-medium">{c.client}</span>
+        <span className="block truncate font-medium">
+          {clientName(c.client)}
+        </span>
         <span className="text-xs text-muted-foreground tabular-nums">
           {c.variants.length} {c.variants.length === 1 ? "version" : "versions"}
           {c.editable && `, ${originLabel(c).toLowerCase()}`}
@@ -264,7 +273,7 @@ function ClientButton({ c }: { c: Client }) {
       )}
       <ChevronDown
         aria-hidden="true"
-        className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180 lg:-rotate-90!"
+        className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180 md:-rotate-90!"
       />
     </CollapsibleTrigger>
   );
@@ -290,21 +299,23 @@ function ClientVariants({
   onExtend: (client: string) => void;
   onDeleteClient: (c: Client) => void;
 }) {
-  const [pendingAction, setPendingAction] = useState<null | "clone" | "edit">(
-    null,
-  );
-  const lazy = useClientSource(pendingAction ? c.client : null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: callbacks are stable; rerunning when pending+data resolve is the whole point
-  useEffect(() => {
-    if (!pendingAction || !lazy.data) return;
-    if (pendingAction === "clone") onClone(c.client, lazy.data.toml);
-    if (pendingAction === "edit") onEdit(c.client, lazy.data.toml);
-    setPendingAction(null);
-  }, [pendingAction, lazy.data]);
+  const qc = useQueryClient();
+  const [loading, setLoading] = useState(false);
+  const withSource = async (use: (client: string, source: string) => void) => {
+    setLoading(true);
+    try {
+      const { toml } = await qc.fetchQuery(clientSourceQuery(c.client));
+      use(c.client, toml);
+    } catch (e) {
+      toast.error(errorMessage(e, "Could not load the client"));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <>
-      <CardContent className="flex flex-wrap gap-2 pb-4 lg:pb-0">
+      <CardContent className="flex flex-wrap gap-2 pb-4 md:pb-0">
         {c.hasBundled && (
           <Button
             size="sm"
@@ -322,8 +333,8 @@ function ClientVariants({
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => setPendingAction("edit")}
-              disabled={pendingAction === "edit"}
+              onClick={() => withSource(onEdit)}
+              disabled={loading}
             >
               <Pencil /> Edit
             </Button>
@@ -339,8 +350,8 @@ function ClientVariants({
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => setPendingAction("clone")}
-            disabled={pendingAction === "clone"}
+            onClick={() => withSource(onClone)}
+            disabled={loading}
           >
             <Copy /> Duplicate
           </Button>
@@ -352,7 +363,7 @@ function ClientVariants({
             key={p.id}
             className="flex min-h-15 items-center gap-3 px-4 py-2 md:pl-5"
           >
-            <span className="min-w-0 flex-1 truncate text-base font-medium tabular-nums">
+            <span className="min-w-0 flex-1 truncate font-medium tabular-nums">
               {p.version}
               {p.editable && c.hasBundled && (
                 <span className="ml-2 text-xs font-normal text-muted-foreground">
@@ -376,48 +387,6 @@ function ClientVariants({
   );
 }
 
-/* ───────────────────────── grouping ───────────────────────── */
-
-interface Client {
-  client: string;
-  /** True if any user-owned (editable) variants are registered for this client. */
-  editable: boolean;
-  /** True if any bundled (read-only) variants are registered for this client. */
-  hasBundled: boolean;
-  variants: ClientProfileSummary[];
-}
-
-function groupByClient(list: ClientProfileSummary[]): Client[] {
-  const map = new Map<string, ClientProfileSummary[]>();
-  for (const p of list) {
-    const arr = map.get(p.client) ?? [];
-    arr.push(p);
-    map.set(p.client, arr);
-  }
-  return [...map.entries()]
-    .map(([client, variants]) => ({
-      client,
-      editable: variants.some((v) => v.editable),
-      hasBundled: variants.some((v) => !v.editable),
-      variants: [...variants].sort((a, b) =>
-        compareVersionsDesc(a.version, b.version),
-      ),
-    }))
-    .sort((a, b) => a.client.localeCompare(b.client));
-}
-
-function compareVersionsDesc(a: string, b: string): number {
-  const pa = a.split(/[._-]/).map((p) => Number.parseInt(p, 10));
-  const pb = b.split(/[._-]/).map((p) => Number.parseInt(p, 10));
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const av = Number.isFinite(pa[i]) ? pa[i] : 0;
-    const bv = Number.isFinite(pb[i]) ? pb[i] : 0;
-    if (av !== bv) return bv - av;
-  }
-  return b.localeCompare(a);
-}
-
 /* ───────────────────────── dialogs ───────────────────────── */
 
 function ActivateDialog({
@@ -434,53 +403,28 @@ function ActivateDialog({
     if (!target) return;
     try {
       await activate.mutateAsync(target.id);
-      toast.success(`${target.client} ${target.version} activated`);
+      toast.success(`${clientLabel(target)} activated`);
     } catch (e) {
-      toast.error(
-        e instanceof Error ? e.message : "Could not activate this version",
-      );
+      toast.error(errorMessage(e, "Could not activate this version"));
     } finally {
       onClose();
     }
   };
   const fmt = (p: ClientProfileSummary | null | undefined) =>
-    p ? `${p.client} ${p.version}` : "—";
+    p ? clientLabel(p) : "—";
   const shown = useLast(target);
-  const rows: DiffListItem[] = shown
-    ? [{ key: "Client", from: fmt(current), to: fmt(shown) }]
-    : [];
   return (
-    <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Activate this version?</DialogTitle>
-          <DialogDescription>
-            Trackers see it from the next announce. The choice lasts until the
-            server restarts.
-          </DialogDescription>
-        </DialogHeader>
-
-        <DiffList items={rows} />
-
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={onClose}
-            disabled={activate.isPending}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            onClick={onConfirm}
-            disabled={activate.isPending}
-          >
-            {activate.isPending ? "Activating…" : "Activate"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <SaveConfirmDialog
+      open={!!target}
+      onOpenChange={(v) => !v && onClose()}
+      title="Activate this version?"
+      description="Trackers see it from the next announce. The choice lasts until the server restarts."
+      items={[{ key: "Client", from: fmt(current), to: fmt(shown) }]}
+      pending={activate.isPending}
+      confirmLabel="Activate"
+      pendingLabel="Activating…"
+      onConfirm={onConfirm}
+    />
   );
 }
 
@@ -497,11 +441,9 @@ function DeleteDialog({
     if (!target) return;
     try {
       await del.mutateAsync(target.client);
-      toast.success(`Deleted ${target.client}`);
+      toast.success(`Deleted ${clientName(target.client)}`);
     } catch (e) {
-      toast.error(
-        e instanceof Error ? e.message : "Could not delete the client",
-      );
+      toast.error(errorMessage(e, "Could not delete the client"));
     } finally {
       onClose();
     }
@@ -510,7 +452,7 @@ function DeleteDialog({
     <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Delete {shown?.client}?</DialogTitle>
+          <DialogTitle>Delete {shown && clientName(shown.client)}?</DialogTitle>
           <DialogDescription>
             {shown?.hasBundled
               ? "Removes the versions you added. Built-in versions stay. This cannot be undone."
@@ -556,7 +498,7 @@ function ViewSourceDialog({
     <Dialog open={!!client} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{shown}</DialogTitle>
+          <DialogTitle>{shown && clientName(shown)}</DialogTitle>
           <DialogDescription>
             {q.data?.editable
               ? "Your client definition."
@@ -595,36 +537,34 @@ function EditorDialog({
   const register = useRegisterClient();
   const shown = useLast(target);
   const [toml, setToml] = useState("");
+  const [confirming, setConfirming] = useState(false);
 
-  const needSource =
-    !!shown && shown.originalClient !== null && !shown.initialToml;
-  const sourceQ = useClientSource(
-    needSource ? (shown?.originalClient ?? null) : null,
-  );
   useEffect(() => {
-    if (!target) return;
-    if (target.initialToml) setToml(target.initialToml);
-    else if (sourceQ.data) setToml(sourceQ.data.toml);
-    else setToml("");
-  }, [target, sourceQ.data]);
+    if (target) setToml(target.initialToml);
+  }, [target]);
 
   if (!shown) return null;
+  const dirty = toml !== shown.initialToml;
+  const askFirst = () => !register.isPending && setConfirming(true);
   const copy = editorCopy(shown);
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const out = await register.mutateAsync(toml);
-      toast.success(`${out.client} saved`);
+      toast.success(`${clientName(out.client)} saved`);
       onClose();
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Could not save the client",
-      );
+      toast.error(errorMessage(err, "Could not save the client"));
     }
   };
 
   return (
-    <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
+    <Dialog
+      open={!!target}
+      onOpenChange={(v) => !v && onClose()}
+      dismissible={!dirty && !register.isPending}
+      onBlockedClose={askFirst}
+    >
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{copy.title}</DialogTitle>
@@ -634,13 +574,19 @@ function EditorDialog({
           <Label htmlFor="toml">Definition (TOML)</Label>
           <Textarea
             id="toml"
+            data-vaul-no-drag
             value={toml}
             onChange={(e) => setToml(e.target.value)}
             spellCheck={false}
             className="-mt-2 h-[50dvh] field-sizing-fixed resize-none rounded-2xl p-4 font-mono leading-relaxed md:text-xs"
           />
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={onClose}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={register.isPending}
+              onClick={dirty ? askFirst : onClose}
+            >
               Cancel
             </Button>
             <Button type="submit" disabled={register.isPending || !toml}>
@@ -648,6 +594,15 @@ function EditorDialog({
             </Button>
           </DialogFooter>
         </form>
+        <DiscardDialog
+          open={confirming}
+          description="This definition has edits that are not saved."
+          onKeep={() => setConfirming(false)}
+          onDiscard={() => {
+            setConfirming(false);
+            onClose();
+          }}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -658,6 +613,7 @@ function editorCopy(target: EditorTarget): {
   description: string;
   submit: string;
 } {
+  const name = clientName(target.client ?? "");
   switch (target.mode) {
     case "create":
       return {
@@ -668,19 +624,19 @@ function editorCopy(target: EditorTarget): {
       };
     case "clone":
       return {
-        title: `Duplicate ${target.originalClient}`,
+        title: `Duplicate ${name}`,
         description: "Change the client name before saving.",
         submit: "Create client",
       };
     case "edit":
       return {
-        title: `Edit ${target.originalClient}`,
+        title: `Edit ${name}`,
         description: "Keep the client name to overwrite this definition.",
         submit: "Save changes",
       };
     case "extend":
       return {
-        title: `Add a version to ${target.extendingClient}`,
+        title: `Add a version to ${name}`,
         description:
           "Write only [[variant]] blocks. Everything else comes from the built-in client.",
         submit: "Add version",

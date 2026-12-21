@@ -6,21 +6,48 @@ JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/torrents` | List. Query: `offset`, `limit` (max 200), `preset_id` |
+| `GET` | `/torrents` | List. Query: [below](#listing-torrents) |
 | `POST` | `/torrents` | Add. Multipart: `file`, optional `preset_id` and `download_before_seed` |
-| `GET` | `/torrents/{info_hash}` | Get one |
+| `GET` | `/torrents/{info_hash}` | Get one. `current_tracker` is where its next announce goes; it changes when one fails |
 | `PATCH` | `/torrents/{info_hash}` | Set `uploaded`, `downloaded` or `left`, in bytes |
-| `DELETE` | `/torrents/{info_hash}` | Remove it and its announce history |
-| `POST` | `/torrents/{info_hash}/pause` | Pause |
-| `POST` | `/torrents/{info_hash}/resume` | Resume |
-| `POST` | `/torrents/{info_hash}/preset` | Move to another preset: `{"preset_id": "..."}` |
-| `POST` | `/torrents/{info_hash}/announce` | Announce now; the torrent must be active |
-| `GET` | `/torrents/{info_hash}/announces` | Announce history, newest first. Query: `offset`, `limit` (max 200) |
+| `GET` | `/torrents/{info_hash}/announces` | Announce history, newest first. Query: `limit` (max 200), and a `seq` from an earlier response as `before` (older) or `after` (newer) |
+| `POST` | `/torrents/pause` | Pause |
+| `POST` | `/torrents/resume` | Resume |
+| `POST` | `/torrents/delete` | Remove, with their announce history |
+| `POST` | `/torrents/preset` | Move to another preset: add `"preset_id"` |
+| `POST` | `/torrents/announce` | Announce now; they must be active |
 
-A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`) and optional `overrides` for `uploaded`, `downloaded`, `left` and `port`:
+### Listing torrents
+
+| Query | Value |
+| --- | --- |
+| `preset_id` | Only this preset |
+| `status` | `active`, `queued`, `stopped`, or `attention` (active, but its trackers keep failing) |
+| `search` | Part of the name, in any case |
+| `sort` | `queue` (default), `name`, `state`, `size`, `ratio`, `upload_speed`, `download_speed`, `seeders` or `next_announce` |
+| `desc` | `true` to reverse |
+| `offset`, `limit` | Page; 50 by default |
+
+`total` in the response counts every match, not only the page.
+
+### Torrent actions
+
+The last five endpoints take a list, so one torrent is a list of one:
 
 ```json
-{ "event": "none", "overrides": { "uploaded": 1048576 } }
+{ "info_hashes": ["aabbccddeeff00112233445566778899aabbccdd"] }
+```
+
+They do what they can and answer `200` with the torrents they could not change. An empty list means all went well:
+
+```json
+{ "failed": [{ "info_hash": "...", "code": "torrent_not_found", "message": "unknown torrent" }] }
+```
+
+A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`) and optional `overrides` for `uploaded`, `downloaded`, `left` and `port`. Overrides apply to that request only:
+
+```json
+{ "info_hashes": ["..."], "event": "none", "overrides": { "uploaded": 1048576 } }
 ```
 
 ## Presets
@@ -49,7 +76,7 @@ A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`)
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Status and version, without a token |
-| `GET` | `/stats` | Totals. Query: `preset_id` |
+| `GET` | `/stats` | Totals. Query: `preset_id`. The `*_secs` estimates are left out when nothing is pending, and `null` when stalled |
 | `GET` | `/system` | CPU, memory and data-disk usage, against container limits when set |
 | `GET` | `/config` | Current [engine settings](configuration.md#engine) |
 | `PATCH` | `/config` | Change them |

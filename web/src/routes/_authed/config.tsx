@@ -1,28 +1,26 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Check, Cog, Copy, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
-
 import type { DiffListItem } from "@/components/diff-list";
+import { UnsavedGuard } from "@/components/discard-dialog";
 import { PageHeader } from "@/components/page-header";
-import { ChipStrip, NewChip, PresetChip } from "@/components/preset-chip";
+import {
+  ChipStrip,
+  NewChip,
+  PresetChip,
+  PresetDot,
+} from "@/components/preset-chip";
 import { PresetDeleteDialog } from "@/components/preset-delete-dialog";
-import { PresetPolicyFields } from "@/components/preset-policy-fields";
+import { PresetPolicyFields, Section } from "@/components/preset-policy-fields";
 import { SaveBar } from "@/components/save-bar";
 import { SaveConfirmDialog } from "@/components/save-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardRows,
-  CardTitle,
-} from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
+import { errorMessage } from "@/lib/api";
 import { useAppForm } from "@/lib/form-hook";
 import { PRESET_SWATCHES } from "@/lib/preset-colors";
 import {
@@ -92,8 +90,10 @@ function ConfigPage() {
     }
   }, [presets, tab, navigate]);
 
-  const setTab = (next: Tab) => {
+  /** `leaving` skips the unsaved-changes check: the form is left on purpose. */
+  const setTab = (next: Tab, leaving = false) => {
     navigate({
+      ignoreBlocker: leaving,
       search: () => {
         if (next.kind === "engine") return {};
         if (next.kind === "draft") {
@@ -109,21 +109,15 @@ function ConfigPage() {
       key: "engine",
       label: "Engine",
       active: tab.kind === "engine",
-      onSelect: () => setTab({ kind: "engine" }),
+      search: {},
       icon: <Cog aria-hidden="true" />,
     },
     ...(presets ?? []).map((p) => ({
       key: p.id,
       label: p.name,
       active: tab.kind === "preset" && tab.id === p.id,
-      onSelect: () => setTab({ kind: "preset", id: p.id }),
-      icon: (
-        <span
-          aria-hidden="true"
-          className="size-2.5 shrink-0 rounded-full"
-          style={{ background: p.color }}
-        />
-      ),
+      search: { preset: p.id },
+      icon: <PresetDot color={p.color} />,
     })),
   ];
 
@@ -138,7 +132,11 @@ function ConfigPage() {
         className="mb-4 lg:hidden"
         aria-label="Settings sections"
         value={sections.find((s) => s.active)?.key ?? "new"}
-        onValueChange={(key) => sections.find((s) => s.key === key)?.onSelect()}
+        onValueChange={(key) =>
+          navigate({
+            search: sections.find((s) => s.key === key)?.search ?? {},
+          })
+        }
       >
         {sections.map(({ key, active, label, icon }) => (
           <PresetChip
@@ -174,7 +172,7 @@ function ConfigPage() {
           <SectionLink
             label="New preset"
             active={tab.kind === "draft"}
-            onSelect={() => tab.kind !== "draft" && setTab({ kind: "draft" })}
+            search={{ new: "1" }}
             icon={<Plus aria-hidden="true" />}
           />
         </nav>
@@ -190,15 +188,14 @@ function ConfigPage() {
                 if (p) setDeletePreset(p);
               }}
               onClone={() => setTab({ kind: "draft", cloneFrom: tab.id })}
-              onCancel={() => setTab({ kind: "engine" })}
             />
           )}
           {tab.kind === "draft" && (
             <PresetEditor
               key={tab.cloneFrom ? `clone:${tab.cloneFrom}` : "draft"}
               mode={{ kind: "draft", cloneFrom: tab.cloneFrom }}
-              onCancel={() => setTab({ kind: "engine" })}
-              onCreated={(id) => setTab({ kind: "preset", id })}
+              onCancel={() => setTab({ kind: "engine" }, true)}
+              onCreated={(id) => setTab({ kind: "preset", id }, true)}
             />
           )}
         </div>
@@ -216,24 +213,24 @@ function ConfigPage() {
 function SectionLink({
   label,
   active,
-  onSelect,
+  search,
   icon,
 }: {
   label: string;
   active: boolean;
-  onSelect: () => void;
+  search: z.infer<typeof searchSchema>;
   icon: React.ReactNode;
 }) {
   return (
     <Button
-      type="button"
+      asChild
       variant={active ? "secondary" : "ghost"}
-      onClick={onSelect}
-      aria-current={active ? "page" : undefined}
       className="h-11 justify-start gap-3 px-4"
     >
-      <span className="grid size-4 shrink-0 place-items-center">{icon}</span>
-      <span className="truncate">{label}</span>
+      <Link to="/config" search={search} activeOptions={{ exact: true }}>
+        <span className="grid size-4 shrink-0 place-items-center">{icon}</span>
+        <span className="truncate">{label}</span>
+      </Link>
     </Button>
   );
 }
@@ -260,29 +257,40 @@ function defaultsForMode(
   return { name: "", color: PRESET_SWATCHES[1].hex, policy: DEFAULT_POLICY };
 }
 
-function PresetEditor({
+interface PresetEditorProps {
+  mode: EditorMode;
+  /** Drafts only. */
+  onCancel?: () => void;
+  onDelete?: () => void;
+  onClone?: () => void;
+  onCreated?: (id: string) => void;
+}
+
+// Shell + form, like EnginePanel: the form takes its initial values once, when it mounts.
+function PresetEditor(props: PresetEditorProps) {
+  const { mode } = props;
+  const { data: presets } = usePresets();
+  const find = (id?: string) => presets?.find((p) => p.id === id) ?? null;
+  const preset = mode.kind === "edit" ? find(mode.id) : null;
+  const cloneSource = mode.kind === "draft" ? find(mode.cloneFrom) : null;
+  const waiting = mode.kind === "edit" ? !preset : !!mode.cloneFrom && !presets;
+  if (waiting) {
+    return <p className="py-6 text-muted-foreground">Loading preset…</p>;
+  }
+  return (
+    <PresetEditorForm {...props} preset={preset} cloneSource={cloneSource} />
+  );
+}
+
+function PresetEditorForm({
   mode,
+  preset,
+  cloneSource,
   onCancel,
   onDelete,
   onClone,
   onCreated,
-}: {
-  mode: EditorMode;
-  onCancel: () => void;
-  onDelete?: () => void;
-  onClone?: () => void;
-  onCreated?: (id: string) => void;
-}) {
-  const { data: presets } = usePresets();
-  const preset =
-    mode.kind === "edit"
-      ? ((presets ?? []).find((p) => p.id === mode.id) ?? null)
-      : null;
-  const cloneSource =
-    mode.kind === "draft" && mode.cloneFrom
-      ? ((presets ?? []).find((p) => p.id === mode.cloneFrom) ?? null)
-      : null;
-
+}: PresetEditorProps & { preset: Preset | null; cloneSource: Preset | null }) {
   const updateMut = useUpdatePreset();
   const createMut = useCreatePreset();
   const qc = useQueryClient();
@@ -298,18 +306,16 @@ function PresetEditor({
       if (isDraft) {
         try {
           const created = await createMut.mutateAsync(value);
-          toast.success(`Preset "${created.name}" created`);
+          toast.success(`Preset “${created.name}” created`);
           onCreated?.(created.id);
         } catch (e) {
-          toast.error(
-            e instanceof Error ? e.message : "Could not create the preset",
-          );
+          toast.error(errorMessage(e, "Could not create the preset"));
         }
         return;
       }
       if (!preset) return;
       try {
-        await updateMut.mutateAsync({
+        const saved = await updateMut.mutateAsync({
           id: preset.id,
           patch: {
             name: value.name !== preset.name ? value.name : undefined,
@@ -323,22 +329,15 @@ function PresetEditor({
                 : undefined,
           },
         });
-        toast.success(`Preset "${value.name}" saved`);
+        // The server may adjust values, such as a minimum above its maximum.
+        form.reset(defaultsForMode(saved, null));
+        toast.success(`Preset “${value.name}” saved`);
         setConfirmOpen(false);
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Could not save");
+        toast.error(errorMessage(e, "Could not save"));
       }
     },
   });
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-seed only on id change; object refs would clobber edits on the 5s refetch
-  useEffect(() => {
-    if (mode.kind === "edit" && preset) {
-      form.reset(defaultsForMode(preset, null));
-    } else if (mode.kind === "draft" && cloneSource) {
-      form.reset(defaultsForMode(null, cloneSource));
-    }
-  }, [preset?.id, cloneSource?.id]);
 
   const onResetDefaults = async () => {
     setResetting(true);
@@ -347,17 +346,11 @@ function PresetEditor({
       form.setFieldValue("policy", defaults);
       toast.message("Defaults loaded. Review and save to apply them.");
     } catch (e) {
-      toast.error(
-        e instanceof Error ? e.message : "Could not load the defaults",
-      );
+      toast.error(errorMessage(e, "Could not load the defaults"));
     } finally {
       setResetting(false);
     }
   };
-
-  if (mode.kind === "edit" && !preset) {
-    return <p className="py-6 text-muted-foreground">Loading preset…</p>;
-  }
 
   return (
     <form
@@ -433,6 +426,13 @@ function PresetEditor({
         )}
       </div>
 
+      <UnsavedGuard
+        isDirty={() =>
+          preset
+            ? buildPresetDiff(preset, form.state.values).length > 0
+            : form.state.isDirty
+        }
+      />
       <PresetPolicyFields form={form} fields="policy" />
 
       <form.Subscribe
@@ -456,7 +456,7 @@ function PresetEditor({
                   }
                   canSave={isValid && !!values.name.trim()}
                   busy={busy}
-                  onDiscard={onCancel}
+                  onDiscard={() => onCancel?.()}
                 />
               ) : (
                 <SaveBar
@@ -531,18 +531,13 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
     validators: { onChange: configBodySchema },
     onSubmit: async ({ value }) => {
       const patch = diffConfig(initial, value);
-      if (Object.keys(patch).length === 0) {
-        toast.message("Nothing changed");
-        setConfirmOpen(false);
-        return;
-      }
       try {
         const next = await update.mutateAsync(patch);
         form.reset(next);
         toast.success("Settings saved");
         setConfirmOpen(false);
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Could not save");
+        toast.error(errorMessage(e, "Could not save"));
       }
     },
   });
@@ -556,9 +551,7 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
       }
       toast.message("Defaults loaded. Review and save to apply them.");
     } catch (e) {
-      toast.error(
-        e instanceof Error ? e.message : "Could not load the defaults",
-      );
+      toast.error(errorMessage(e, "Could not load the defaults"));
     } finally {
       setResetting(false);
     }
@@ -571,70 +564,68 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
         if (form.state.isDirty && form.state.isValid) setConfirmOpen(true);
       }}
     >
-      <div className="grid items-start gap-4 xl:grid-cols-2">
-        <div className="grid gap-4">
-          <Panel
-            title="Network"
-            description="How this server announces and is reached."
-          >
-            <form.AppField name="announce_port">
-              {(field) => (
-                <field.NullableNumberRow
-                  label="Announce port"
-                  hint="Empty uses the peer listener port"
-                  min={1}
-                  max={65535}
-                />
-              )}
-            </form.AppField>
-            <form.Subscribe selector={(s) => s.values.announce_port}>
-              {(port) => <ConnectivityRow port={port ?? null} />}
-            </form.Subscribe>
-            <form.AppField name="max_concurrent_announces">
-              {(field) => (
-                <field.NumberRow
-                  label="Announces at once"
-                  hint="0 means no limit"
-                  min={0}
-                />
-              )}
-            </form.AppField>
-            <form.AppField name="bandwidth_tick_ms">
-              {(field) => (
-                <field.NumberRow
-                  label="Bandwidth tick"
-                  hint="Milliseconds between speed updates"
-                  min={1}
-                />
-              )}
-            </form.AppField>
-          </Panel>
-
-          <Card bleed>
-            <CardHeader>
-              <CardTitle>Defaults</CardTitle>
-              <CardDescription>
-                Fills in the default engine settings. Nothing changes until you
-                save.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={onReset}
-                disabled={resetting}
-              >
-                {resetting ? <Spinner /> : <RotateCcw />}
-                Load defaults
-              </Button>
-            </CardContent>
-          </Card>
+      <UnsavedGuard
+        isDirty={() => diffList(initial, form.state.values).length > 0}
+      />
+      <div className="mb-4 flex items-center justify-between gap-3 md:px-1">
+        <div>
+          <h2 className="text-xl font-medium">Engine</h2>
+          <p className="text-xs text-muted-foreground">
+            Shared by every preset
+          </p>
         </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onReset}
+          disabled={resetting}
+        >
+          {resetting ? <Spinner /> : <RotateCcw />}
+          Load defaults
+        </Button>
+      </div>
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <Section
+          title="Network"
+          description="How this server announces and is reached."
+        >
+          <form.AppField name="announce_port">
+            {(field) => (
+              <field.NullableNumberRow
+                label="Announce port"
+                hint="Empty uses the peer listener port"
+                min={1}
+                max={65535}
+              />
+            )}
+          </form.AppField>
+          <form.Subscribe selector={(s) => s.values.announce_port}>
+            {(port) => <ConnectivityRow port={port ?? null} />}
+          </form.Subscribe>
+          <form.AppField name="max_concurrent_announces">
+            {(field) => (
+              <field.NumberRow
+                label="Announces at once"
+                hint="0 means no limit"
+                min={0}
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="bandwidth_tick_ms">
+            {(field) => (
+              <field.NumberRow
+                label="Bandwidth tick"
+                hint="Milliseconds between speed updates"
+                min={1}
+              />
+            )}
+          </form.AppField>
+        </Section>
 
-        <Panel
+        <Section
           title="Tracker connections"
-          description="Empty fields use the HTTP library's defaults."
+          description="Unless noted, empty fields use the HTTP library’s defaults."
         >
           {(
             [
@@ -646,7 +637,7 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
               [
                 "http_tracker_request_timeout_secs",
                 "Request timeout",
-                "Seconds",
+                "Seconds. Empty means 60",
               ],
               [
                 "http_tracker_max_idle_per_host",
@@ -668,7 +659,7 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
               )}
             </form.AppField>
           ))}
-        </Panel>
+        </Section>
       </div>
 
       <form.Subscribe
@@ -719,33 +710,13 @@ function diffConfig(prev: ConfigBody, next: ConfigBody): ConfigUpdate {
   return out;
 }
 
-function Panel({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <Card bleed>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardRows>{children}</CardRows>
-    </Card>
-  );
-}
-
 function ConnectivityRow({ port }: { port: number | null }) {
   const check = useCheckConnectivity();
   const onClick = async () => {
     try {
       await check.mutateAsync(port ?? undefined);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Port check failed");
+      toast.error(errorMessage(e, "Port check failed"));
     }
   };
   const r = check.data;

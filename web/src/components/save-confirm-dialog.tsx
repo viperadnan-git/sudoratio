@@ -21,6 +21,7 @@ export function SaveConfirmDialog({
   items,
   pending,
   confirmLabel,
+  pendingLabel = "Saving…",
   onConfirm,
 }: {
   open: boolean;
@@ -30,18 +31,19 @@ export function SaveConfirmDialog({
   items: DiffListItem[];
   pending: boolean;
   confirmLabel: string;
+  pendingLabel?: string;
   onConfirm: () => void | Promise<void>;
 }) {
-  const shown = useLast(open && items.length > 0 ? items : null) ?? [];
+  const shown = useLast(open ? items : null) ?? [];
   return (
-    <Dialog open={open} onOpenChange={(v) => !pending && onOpenChange(v)}>
+    <Dialog open={open} onOpenChange={onOpenChange} dismissible={!pending}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
-        {items.length === 0 ? (
+        {shown.length === 0 ? (
           <p className="rounded-2xl bg-muted p-5 text-center text-muted-foreground">
             No changes
           </p>
@@ -61,9 +63,9 @@ export function SaveConfirmDialog({
           <Button
             type="button"
             onClick={onConfirm}
-            disabled={pending || items.length === 0}
+            disabled={pending || shown.length === 0}
           >
-            {pending ? "Saving…" : confirmLabel}
+            {pending ? pendingLabel : confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

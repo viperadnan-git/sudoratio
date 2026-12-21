@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-
 import { PresetChip } from "@/components/preset-chip";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { ToggleGroup } from "@/components/ui/toggle-group";
 import { useLast } from "@/hooks/use-last";
+import { errorMessage } from "@/lib/api";
 import { useDeletePreset, usePresets } from "@/lib/queries";
 import type { Preset } from "@/lib/types";
 
@@ -48,17 +48,15 @@ export function PresetDeleteDialog({
         id: preset.id,
         reassignTo: needsReassign ? reassignTo : undefined,
       });
-      toast.success(`Preset "${preset.name}" deleted`);
+      toast.success(`Preset “${preset.name}” deleted`);
       onOpenChange(false);
     } catch (e) {
-      toast.error(
-        e instanceof Error ? e.message : "Could not delete the preset",
-      );
+      toast.error(errorMessage(e, "Could not delete the preset"));
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
+    <Dialog open={open} onOpenChange={onOpenChange} dismissible={!busy}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Delete “{preset?.name}”?</DialogTitle>

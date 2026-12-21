@@ -12,8 +12,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::preset::{PresetPolicy, PresetSnapshot};
 use crate::torrent::{
-    AnnounceEvent, AnnounceRequestTrace, AnnounceResponseTrace, AnnounceTrace, StopReason, Torrent,
-    TorrentId, TorrentRuntime, TorrentState, TrackersHttp,
+    AnnounceEvent, AnnounceRequestTrace, AnnounceResponseTrace, AnnounceTrace, StopReason,
+    StoredAnnounce, Torrent, TorrentId, TorrentRuntime, TorrentState, TrackersHttp,
 };
 
 const SCHEMA_VERSION: i32 = 1;
@@ -76,12 +76,58 @@ CREATE TABLE IF NOT EXISTS announce (
 CREATE INDEX IF NOT EXISTS announce_by_info_hash ON announce(info_hash, seq);
 "#;
 
+type Write = Box<dyn FnOnce(&Persistence) + Send>;
+
 #[derive(Clone)]
 pub(crate) struct Persistence {
     conn: Arc<Mutex<Connection>>,
+    /// One writer thread, so queued writes land in order. `None` inside that thread.
+    writes: Option<std::sync::mpsc::Sender<Write>>,
 }
 
 impl Persistence {
+    fn with_writer(conn: Connection) -> Self {
+        let conn = Arc::new(Mutex::new(conn));
+        let (tx, rx) = std::sync::mpsc::channel::<Write>();
+        let db = Self {
+            conn: conn.clone(),
+            writes: None,
+        };
+        std::thread::spawn(move || rx.into_iter().for_each(|write| write(&db)));
+        Self {
+            conn,
+            writes: Some(tx),
+        }
+    }
+
+    /// Queue a write and return at once. Failures are logged: memory is the source of truth.
+    pub fn queue(
+        &self,
+        label: &'static str,
+        f: impl FnOnce(&Persistence) -> Result<()> + Send + 'static,
+    ) {
+        self.send(Box::new(move |db| {
+            if let Err(e) = f(db) {
+                tracing::warn!(error = %e, op = label, "db write failed");
+            }
+        }));
+    }
+
+    fn send(&self, write: Write) {
+        if let Some(tx) = &self.writes {
+            let _ = tx.send(write);
+        }
+    }
+
+    /// Wait until every write queued so far has landed.
+    pub async fn flush(&self) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send(Box::new(move |_| {
+            let _ = tx.send(());
+        }));
+        let _ = rx.await;
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)
             .with_context(|| format!("open session database {}", path.display()))?;
@@ -96,18 +142,14 @@ impl Persistence {
         if v < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+        Ok(Self::with_writer(conn))
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA_SQL)?;
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+        Ok(Self::with_writer(conn))
     }
 
     pub fn save_preset(&self, p: &PresetSnapshot) -> Result<()> {
@@ -202,12 +244,15 @@ impl Persistence {
         Ok(())
     }
 
+    /// Newest first, strictly between the `after` and `before` cursors. Also returns how many
+    /// the torrent has in all.
     pub fn read_announces(
         &self,
         info_hash: &str,
         limit: usize,
-        offset: usize,
-    ) -> Result<(Vec<AnnounceTrace>, usize)> {
+        before: Option<i64>,
+        after: Option<i64>,
+    ) -> Result<(Vec<StoredAnnounce>, usize)> {
         let conn = self.conn.lock().expect("session lock");
         let total: i64 = conn.query_row(
             "SELECT COUNT(*) FROM announce WHERE info_hash = ?1",
@@ -216,12 +261,23 @@ impl Persistence {
         )?;
         let mut stmt = conn.prepare(
             r#"SELECT tracker_index, event, announced_at, success, error_code, error_message,
-                  request, response FROM announce WHERE info_hash = ?1
-                  ORDER BY seq DESC LIMIT ?2 OFFSET ?3"#,
+                  request, response, seq FROM announce
+                  WHERE info_hash = ?1 AND seq < ?2 AND seq > ?3
+                  ORDER BY seq DESC LIMIT ?4"#,
         )?;
         let rows = stmt.query_map(
-            params![info_hash, limit as i64, offset as i64],
-            map_announce_row,
+            params![
+                info_hash,
+                before.unwrap_or(i64::MAX),
+                after.unwrap_or(-1),
+                limit as i64
+            ],
+            |r| {
+                Ok(StoredAnnounce {
+                    seq: r.get(8)?,
+                    trace: map_announce_row(r)?,
+                })
+            },
         )?;
         let items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok((items, total as usize))
@@ -249,11 +305,15 @@ impl Persistence {
                 serde_json::from_str(&trackers_json).context("trackers json")?;
             let download_before_seed = row.get::<_, i64>(10)? != 0;
             let left = row.get::<_, i64>(3)? as u64;
-            let reason = row
-                .get::<_, Option<String>>(21)?
-                .as_deref()
-                .map(parse_stop_reason);
-            let state = parse_state(&row.get::<_, String>(9)?, reason)?;
+            let reason: Option<String> = row.get(21)?;
+            // Before 0.2.0 a failing tracker stopped its torrents; now they keep retrying.
+            let retry = reason.as_deref() == Some("tracker_failed");
+            let reason = reason.as_deref().filter(|_| !retry).map(parse_stop_reason);
+            let state = if retry {
+                TorrentState::Queued
+            } else {
+                parse_state(&row.get::<_, String>(9)?, reason)?
+            };
             let min_iv: Option<i64> = row.get(13)?;
             let info_hash_bytes = Some(id.0);
             let preset_id: String = row.get(23)?;
@@ -278,9 +338,12 @@ impl Persistence {
                 reason,
                 download_before_seed,
                 trackers,
+                current_tracker: None,
                 announce_interval: row.get::<_, Option<i64>>(12)?.map(|v| v as u32),
                 min_announce_interval: min_iv.map(|v| v as u32),
                 last_announced_at: row.get::<_, Option<i64>>(14)?.map(|v| v as u64),
+                next_announce_at: None,
+                tracker_failing: false,
                 queue_position: row.get::<_, i64>(22)? as u32,
                 runtime: TorrentRuntime {
                     info_hash_bytes,
@@ -432,7 +495,6 @@ fn parse_stop_reason(s: &str) -> StopReason {
         "upload_ratio" => StopReason::UploadRatio,
         "no_leechers" => StopReason::NoLeechers,
         "tiny_swarm" => StopReason::TinySwarm,
-        "tracker_failed" => StopReason::TrackerFailed,
         _ => StopReason::User,
     }
 }

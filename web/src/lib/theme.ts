@@ -1,17 +1,10 @@
 // Theme handling. Default is "dark"; persists choice in localStorage and toggles the
-// `dark` class on <html>. The [`THEME_INIT_SCRIPT`] runs synchronously in <head> to avoid a
-// flash-of-wrong-theme on first paint.
+// `dark` class on <html>. An inline script in index.html applies it before
+// first paint.
 
 export type Theme = "dark" | "light";
 
 export const THEME_STORAGE_KEY = "sudoratio.theme";
-
-/**
- * Inline script injected into the document head via TanStack Router's `head.scripts`.
- * Reads the persisted theme (defaulting to "dark") and applies the `dark` class before React
- * hydration runs.
- */
-export const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(t!=="light"){document.documentElement.classList.add("dark")}else{document.documentElement.classList.remove("dark")}}catch(_){document.documentElement.classList.add("dark")}})();`;
 
 export function getStoredTheme(): Theme {
   if (typeof localStorage === "undefined") return "dark";

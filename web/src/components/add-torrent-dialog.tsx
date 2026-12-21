@@ -1,6 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, FileUp, TriangleAlert, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
+import { PresetDot } from "@/components/preset-chip";
 import { PresetPickerDialog } from "@/components/preset-picker-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,10 +24,11 @@ import {
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { ApiError } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import { fmtBytes } from "@/lib/format";
+import { PRESET_SWATCHES } from "@/lib/preset-colors";
 import { usePresetSelection } from "@/lib/preset-context";
-import { useAddTorrent, usePresets } from "@/lib/queries";
+import { invalidateTorrents, useAddTorrent, usePresets } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 type ItemStatus = "pending" | "uploading" | "ok" | "duplicate" | "error";
@@ -59,6 +62,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
   const [downloadBeforeSeed, setDownloadBeforeSeed] = useState(false);
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const qc = useQueryClient();
   const add = useAddTorrent();
   const { activeId } = usePresetSelection();
   const { data: presets } = usePresets();
@@ -127,12 +131,13 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
           setItemStatus(
             item.id,
             "error",
-            e instanceof Error ? e.message : "Could not add this file",
+            errorMessage(e, "Could not add this file"),
           );
           failed += 1;
         }
       }
     }
+    await invalidateTorrents(qc);
     setBusy(false);
 
     const parts: string[] = [];
@@ -161,10 +166,11 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
   return (
     <Dialog
       open={open}
+      dismissible={!busy}
       onOpenChange={(v) => {
-        if (busy) return;
         setOpen(v);
-        if (!v) reset();
+        // On open, not on close: the preset in view may have changed since.
+        if (v) reset();
       }}
     >
       <DialogTrigger asChild>{children}</DialogTrigger>
@@ -241,11 +247,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
             className="flex min-h-14 w-full items-center gap-3 rounded-t-2xl px-4 text-left"
           >
             <span className="flex-1 font-medium">Preset</span>
-            <span
-              aria-hidden="true"
-              className="size-2.5 shrink-0 rounded-full"
-              style={{ background: pickedPreset?.color ?? "#64748b" }}
-            />
+            <PresetDot color={pickedPreset?.color ?? PRESET_SWATCHES[0].hex} />
             <span className="truncate">{pickedPreset?.name ?? "Default"}</span>
             <ChevronDown
               aria-hidden="true"

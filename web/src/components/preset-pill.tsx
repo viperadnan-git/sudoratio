@@ -1,16 +1,17 @@
-// Inline preset name with its colour. Used in torrent rows.
-
+import { PresetDot } from "@/components/preset-chip";
 import { cn } from "@/lib/utils";
 
+/** Inline preset name with its colour. Empty until the preset is known. */
 export function PresetPill({
   color,
   name,
   className,
 }: {
-  color: string;
-  name: string;
+  color?: string;
+  name?: string;
   className?: string;
 }) {
+  if (!color || !name) return null;
   return (
     <span
       className={cn(
@@ -18,11 +19,7 @@ export function PresetPill({
         className,
       )}
     >
-      <span
-        aria-hidden="true"
-        className="size-2 shrink-0 rounded-full"
-        style={{ background: color }}
-      />
+      <PresetDot color={color} className="size-2" />
       <span className="max-w-[18ch] min-w-0 truncate">{name}</span>
     </span>
   );

@@ -7,6 +7,7 @@ import {
   Pin,
   Plus,
   SlidersHorizontal,
+  TriangleAlert,
 } from "lucide-react";
 
 import { AddTorrentDialog } from "@/components/add-torrent-dialog";
@@ -19,6 +20,7 @@ import {
   NavigationMenuLink,
   NavigationMenuList,
 } from "@/components/ui/navigation-menu";
+import { clientName, effectiveClient, pinnedClient } from "@/lib/clients";
 import { fmtSpeed } from "@/lib/format";
 import { usePresetSelection } from "@/lib/preset-context";
 import { usePresets, useProfiles, useStats } from "@/lib/queries";
@@ -31,7 +33,6 @@ const NAV = [
 ] as const;
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const stats = useStats();
   const { pathname } = useLocation();
 
   return (
@@ -42,7 +43,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       >
         Skip to content
       </a>
-      <header className="sticky top-0 z-30 bg-background/90 pt-[env(safe-area-inset-top)] backdrop-blur-lg">
+      <header className="sticky top-0 z-30 bg-background/50 pt-[env(safe-area-inset-top)] backdrop-blur-xl backdrop-saturate-150">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:h-20 md:gap-6 md:px-6 lg:px-8">
           <Link to="/" className="w-fit shrink-0 rounded-full">
             <Logo />
@@ -75,24 +76,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="ml-auto flex min-w-0 items-center gap-2">
             {/* The torrents page already shows both speeds, so the client takes their place there. */}
-            {pathname !== "/" && (
-              <div className="mr-2 hidden items-center gap-4 text-sm whitespace-nowrap tabular-nums xl:flex">
-                <span className="inline-flex items-center gap-1.5">
-                  <ArrowUp
-                    className="size-4 text-success"
-                    aria-label="Upload"
-                  />
-                  {fmtSpeed(stats.data?.upload_speed)}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <ArrowDown
-                    className="size-4 text-signal"
-                    aria-label="Download"
-                  />
-                  {fmtSpeed(stats.data?.download_speed)}
-                </span>
-              </div>
-            )}
+            {pathname !== "/" && <HeaderSpeeds />}
             <ClientChip
               className={cn("md:hidden", pathname === "/" && "xl:inline-flex")}
             />
@@ -107,6 +91,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <SessionMenu />
           </div>
         </div>
+        <OfflineNotice />
       </header>
 
       <main
@@ -157,6 +142,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** Live numbers stop moving without a word when the server goes away. */
+function OfflineNotice() {
+  const { dataUpdatedAt, errorUpdatedAt } = usePresets();
+  if (errorUpdatedAt <= dataUpdatedAt) return null;
+  return (
+    <p
+      role="alert"
+      className="flex items-center justify-center gap-2 px-4 pb-3 text-sm text-pretty"
+    >
+      <TriangleAlert
+        aria-hidden="true"
+        className="size-4 shrink-0 text-destructive"
+      />
+      The server is not responding. Numbers may be out of date.
+    </p>
+  );
+}
+
+/** Its own component, so polling stats re-renders only this. */
+function HeaderSpeeds() {
+  const { data } = useStats();
+  return (
+    <div className="mr-2 hidden items-center gap-4 text-sm whitespace-nowrap tabular-nums xl:flex">
+      <span className="inline-flex items-center gap-1.5">
+        <ArrowUp className="size-4 text-success" aria-label="Upload" />
+        {fmtSpeed(data?.upload_speed)}
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <ArrowDown className="size-4 text-signal" aria-label="Download" />
+        {fmtSpeed(data?.download_speed)}
+      </span>
+    </div>
+  );
+}
+
 /**
  * The client announces go out as. Follows the preset in view: one with its own client
  * gets a pin and its colour and opens its settings; otherwise the plain active client.
@@ -174,11 +194,8 @@ function ClientChip({ className }: { className?: string }) {
         ? (search as { preset?: string }).preset
         : undefined;
   const preset = presets?.find((p) => p.id === presetId);
-  // A pin to a client that no longer exists falls back to the active one, as on the server.
-  const pinned = profiles?.find(
-    (p) => p.id === preset?.policy.client_profile_id,
-  );
-  const client = pinned ?? profiles?.find((p) => p.active);
+  const pinned = pinnedClient(preset, profiles);
+  const client = effectiveClient(preset, profiles);
   if (!client) return null;
 
   const chip = cn(
@@ -187,7 +204,7 @@ function ClientChip({ className }: { className?: string }) {
   );
   const name = (
     <span className="truncate">
-      {client.client}{" "}
+      {clientName(client.client)}{" "}
       <span className="text-muted-foreground tabular-nums">
         {client.version}
       </span>

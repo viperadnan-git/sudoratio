@@ -15,8 +15,9 @@ use serde_json::json;
 
 use self::headers::build_request_headers;
 use self::query::{build_announce_query, join_announce_url, AnnounceQueryInput};
-use self::request::send_announce_get;
+use self::request::{request_error, send_announce_get};
 use self::response::{parse_tracker_announce, trace_body_for_bencode_decode_error};
+use crate::scheduler::slots::STOPPED_TIMEOUT;
 use crate::state::Engine;
 use crate::torrent::{
     AnnounceEvent, AnnounceHttpHeader, AnnounceOutcome, AnnounceQueryOverrides,
@@ -25,7 +26,7 @@ use crate::torrent::{
 };
 use crate::SudoratioError;
 
-fn unix_millis_now() -> u64 {
+pub(crate) fn unix_millis_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -228,7 +229,9 @@ impl Engine {
         let request = announce_request_trace(&url, &headers, params);
         tracing::debug!(%url, "announce GET");
 
-        let resp = match send_announce_get(&self.http, &url, &headers).await {
+        // Pauses and deletes wait for this one, so a silent tracker must not hold it open.
+        let timeout = (event == AnnounceEvent::Stopped).then_some(STOPPED_TIMEOUT);
+        let resp = match send_announce_get(&self.http, &url, &headers, timeout).await {
             Ok(r) => r,
             Err(e) => {
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {
@@ -270,11 +273,11 @@ impl Engine {
         let body = match resp.bytes().await {
             Ok(b) => b,
             Err(e) => {
-                let err = SudoratioError::AnnounceHttp(e.to_string());
+                let err = request_error(&e);
                 let response = AnnounceResponseTrace {
                     status: status_u16,
                     headers: resp_headers,
-                    body: json!({ "failure_reason": e.to_string() }),
+                    body: json!({ "failure_reason": err.to_string() }),
                 };
                 let trace = make_trace(tracker_idx, event, false, Some(&err), request, response);
                 self.emit_announce_trace(torrent_id, trace);
@@ -284,15 +287,14 @@ impl Engine {
         match parse_tracker_announce(&body) {
             Ok(p) => {
                 tracing::debug!(interval = p.interval, ?p.seeders, ?p.leechers, "announce parsed");
+                // Never write the sent counters back: the live ones moved on meanwhile.
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {
                     e_ent.promote_current_tracker();
-                    e_ent.store_uploaded(uploaded);
                     e_ent.with_state(|s| {
                         s.announce_count = s.announce_count.saturating_add(1);
                         s.last_successful_announce_unix_ms = unix_millis_now();
                         s.last_announce_interval_seconds = p.interval.max(1);
                         s.last_min_interval_seconds = p.min_interval.unwrap_or(0);
-                        s.left = left;
                         if let Some(seeders) = p.seeders {
                             s.last_seeders = Some(seeders);
                         }
@@ -366,18 +368,6 @@ impl Engine {
             return e.bump_consecutive_fails();
         }
         0
-    }
-
-    /// Seconds to wait before the next announce retry: `max(interval, min_interval, 1)` from last success.
-    pub(crate) fn last_interval_secs(&self, tid: TorrentId) -> u32 {
-        self.torrents
-            .get(&tid)
-            .map(|e| {
-                e.last_announce_interval_seconds()
-                    .max(e.last_min_interval_seconds())
-                    .max(1)
-            })
-            .unwrap_or(5)
     }
 
     pub(crate) fn has_reached_upload_ratio_limit(&self, tid: TorrentId) -> bool {

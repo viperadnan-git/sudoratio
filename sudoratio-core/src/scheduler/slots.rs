@@ -4,13 +4,17 @@
 //! never stored separately.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::SudoratioError;
 use crate::state::Engine;
 use crate::torrent::{
-    AnnounceEvent, AnnounceQueryOverrides, StopReason, TorrentId, TorrentState, TransferPhase,
+    AnnounceEvent, AnnounceQueryOverrides, TorrentId, TorrentState, TransferPhase,
 };
+
+/// How long a tracker gets to answer a `stopped`.
+pub(crate) const STOPPED_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
 /// Eligible to enter the queue: has trackers and is not stopped.
 fn is_eligible(inner: &Engine, tid: TorrentId) -> bool {
@@ -28,7 +32,7 @@ fn count_active_in_preset(inner: &Engine, preset_id: &str) -> usize {
     inner
         .torrents
         .iter()
-        .filter(|r| r.lifecycle().is_active() && r.preset_id() == preset_id)
+        .filter(|r| r.lifecycle().is_active() && *r.preset_id.read() == preset_id)
         .count()
 }
 
@@ -40,33 +44,50 @@ fn cap_for_preset(inner: &Engine, preset_id: &str) -> usize {
         .unwrap_or(1)
 }
 
-/// Lowest-`queue_position` torrent currently `Queued` within `preset_id`.
-fn next_queued_in_preset(inner: &Engine, preset_id: &str) -> Option<TorrentId> {
-    inner
-        .torrents
-        .iter()
-        .filter(|r| r.lifecycle() == TorrentState::Queued && r.preset_id() == preset_id)
-        .min_by_key(|r| (r.queue_position(), r.key().0))
-        .map(|r| *r.key())
+/// The torrents that fill the free slots of `preset_id`, lowest `queue_position` first.
+fn next_queued_in_preset(inner: &Engine, preset_id: &str) -> Vec<TorrentId> {
+    let mut active = 0;
+    let mut ready = Vec::new();
+    for r in inner.torrents.iter() {
+        if *r.preset_id.read() != preset_id {
+            continue;
+        }
+        let s = r.state.lock();
+        if s.state.is_active() {
+            active += 1;
+        } else if s.is_ready() {
+            ready.push((s.queue_position, *r.key()));
+        }
+    }
+    ready.sort_unstable_by_key(|&(position, id)| (position, id.0));
+    ready.truncate(cap_for_preset(inner, preset_id).saturating_sub(active));
+    ready.into_iter().map(|(_, id)| id).collect()
 }
 
 fn all_preset_ids(inner: &Engine) -> Vec<String> {
     inner.presets.list().iter().map(|p| p.id.clone()).collect()
 }
 
-async fn promote_to_active(inner: &Engine, tid: TorrentId, delay: Duration) {
-    match inner.torrents.get(&tid) {
-        Some(e) => {
-            let active_state = match e.transfer_phase() {
-                TransferPhase::Downloading => TorrentState::Downloading,
-                TransferPhase::Seeding => TorrentState::Seeding,
-            };
-            e.set_lifecycle(active_state);
-        }
-        None => return,
+fn promote_to_active(inner: &Engine, tid: TorrentId, delay: Duration) {
+    let promoted = inner.torrents.get(&tid).is_some_and(|e| {
+        let active_state = match e.transfer_phase() {
+            TransferPhase::Downloading => TorrentState::Downloading,
+            TransferPhase::Seeding => TorrentState::Seeding,
+        };
+        e.with_state(|s| {
+            // It may have left the queue since it was picked.
+            let ready = s.is_ready();
+            if ready {
+                s.state = active_state;
+            }
+            ready
+        })
+    });
+    if !promoted {
+        return;
     }
     let mut st = inner.seeding_state.lock();
-    st.delay.add_or_replace(tid, AnnounceEvent::Started, delay);
+    super::enqueue(inner, &mut st.delay, tid, AnnounceEvent::Started, delay);
     drop(st);
     inner.orchestrator_notify.notify_one();
 }
@@ -81,14 +102,12 @@ pub(crate) async fn try_fill_slots_with_jitter(inner: &Engine, max_secs: u64) {
 }
 
 async fn fill_slots(inner: &Engine, jitter_max_secs: u64) {
+    if inner.shutting_down.load(Ordering::SeqCst) {
+        return;
+    }
     for preset_id in all_preset_ids(inner) {
-        let cap = cap_for_preset(inner, &preset_id);
-        while count_active_in_preset(inner, &preset_id) < cap {
-            let Some(tid) = next_queued_in_preset(inner, &preset_id) else {
-                break;
-            };
-            let delay = sample_delay(jitter_max_secs);
-            promote_to_active(inner, tid, delay).await;
+        for tid in next_queued_in_preset(inner, &preset_id) {
+            promote_to_active(inner, tid, sample_delay(jitter_max_secs));
         }
     }
 }
@@ -129,174 +148,110 @@ pub(crate) async fn request_slot_for_torrent(inner: &Engine, tid: TorrentId) {
     try_fill_slots(inner).await;
 }
 
-/// Remove from the active set and the announce delay queue. Does NOT change
-/// lifecycle state — caller already set it (e.g. to `Stopped(_)` or `Queued`).
-pub(crate) async fn remove_from_active(inner: &Engine, tid: TorrentId) {
-    {
-        let mut st = inner.seeding_state.lock();
-        st.delay.remove_torrent(tid);
-    }
-    inner.orchestrator_notify.notify_one();
-    try_fill_slots(inner).await;
-}
-
-/// Whether to tell the tracker we're leaving the swarm.
-///
-/// `Silent` is only for paths where the tracker is known unreachable
-/// (e.g. `TrackerFailed`); every other deactivation should `Announce`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StopMode {
-    Announce,
-    Silent,
-}
-
-/// Centralized "leave the swarm" primitive — every active → not-active path
-/// goes through here. Drains the delay queue, unregisters bandwidth, and
-/// (when `mode == Announce`) emits a final `stopped` to the tracker.
-///
-/// Lifecycle is the caller's responsibility: invoke this BEFORE mutating
-/// state so the active-check reads the pre-transition lifecycle.
-pub(crate) async fn stop_torrent(inner: &Engine, tid: TorrentId, mode: StopMode) {
+/// Take a torrent out of the swarm. The state changes before any `stopped` is sent, so an
+/// announce still in flight cannot schedule another one. One already stopped keeps its reason.
+/// Returns whether the caller owes the tracker an [`announce_stopped`].
+pub(crate) fn leave_swarm(inner: &Engine, tid: TorrentId, to: TorrentState) -> bool {
     let was_active = match inner.torrents.get(&tid) {
-        Some(e) => e.lifecycle().is_active(),
-        None => return,
+        Some(e) => e.with_state(|s| {
+            let was_active = s.state.is_active();
+            if !s.state.is_stopped() {
+                s.state = to;
+            }
+            s.leaving |= was_active;
+            was_active
+        }),
+        None => return false,
     };
-    {
-        let mut st = inner.seeding_state.lock();
-        st.delay.remove_torrent(tid);
-    }
+    inner.seeding_state.lock().delay.remove_torrent(tid);
     inner.orchestrator_notify.notify_one();
-    if !was_active {
-        return;
+    if was_active {
+        inner.bandwidth.unregister_torrent(tid);
     }
-    inner.bandwidth.unregister_torrent(tid, &inner.torrents);
-    if mode == StopMode::Announce {
-        if let Err(e) = inner
-            .exec_tracker_announce(
-                tid,
-                AnnounceEvent::Stopped,
-                &AnnounceQueryOverrides::default(),
-            )
-            .await
-        {
-            tracing::warn!(torrent_id = %tid, error = %e, "stopped announce failed");
-        }
-    }
+    was_active
 }
 
-/// User pause: mark `Stopped(User)`, send best-effort `stopped`, free slot.
-pub(crate) async fn user_stop_torrent(
-    inner: &Engine,
-    tid: TorrentId,
-) -> Result<(), SudoratioError> {
-    if !inner.torrents.contains_key(&tid) {
-        return Err(SudoratioError::TorrentNotFound);
-    }
-    stop_torrent(inner, tid, StopMode::Announce).await;
+/// Put a stopped torrent back in the queue; the caller refills slots.
+pub(crate) fn requeue(inner: &Engine, tid: TorrentId) {
     if let Some(e) = inner.torrents.get(&tid) {
-        e.set_lifecycle(TorrentState::Stopped(StopReason::User));
+        e.with_state(|s| {
+            if s.state.is_stopped() {
+                s.state = TorrentState::Queued;
+                s.zero_leechers_since = None;
+                s.consecutive_fails = 0;
+            }
+        });
     }
-    try_fill_slots(inner).await;
-    Ok(())
 }
 
-/// User resume: → `Queued` + reset grace timer so 3h restarts after next announce.
-pub(crate) async fn user_resume_torrent(
-    inner: &Engine,
-    tid: TorrentId,
-) -> Result<(), SudoratioError> {
-    let Some(e) = inner.torrents.get(&tid) else {
-        return Err(SudoratioError::TorrentNotFound);
-    };
-    e.with_state(|s| {
-        s.state = TorrentState::Queued;
-        s.zero_leechers_since = None;
-    });
-    drop(e);
-    request_slot_for_torrent(inner, tid).await;
-    Ok(())
+/// Best-effort final `stopped`; never retried. The torrent may start again afterwards.
+pub(crate) async fn announce_stopped(inner: &Engine, tid: TorrentId) {
+    let overrides = AnnounceQueryOverrides::default();
+    if let Err(e) = inner
+        .exec_tracker_announce(tid, AnnounceEvent::Stopped, &overrides)
+        .await
+    {
+        tracing::warn!(torrent_id = %tid, error = %e, "stopped announce failed");
+    }
+    if let Some(e) = inner.torrents.get(&tid) {
+        e.state.lock().leaving = false;
+    }
 }
 
-/// Move a torrent to a different preset. Frees the old preset's slot accounting and lets the
-/// next fill_slots round promote from the new preset's queue if capacity allows.
+/// [`announce_stopped`] for many torrents at once; real clients don't space them out.
+pub(crate) async fn announce_all_stopped(inner: &Arc<Engine>, ids: Vec<TorrentId>) {
+    let mut set = tokio::task::JoinSet::new();
+    for tid in ids {
+        let inner = inner.clone();
+        set.spawn(async move { announce_stopped(&inner, tid).await });
+    }
+    while set.join_next().await.is_some() {}
+}
+
+/// Move a torrent to a different preset, queueing it there if no slot is free. Returns whether
+/// the caller owes the tracker an [`announce_stopped`]; the caller also refills slots.
 pub(crate) async fn move_torrent_to_preset(
     inner: &Engine,
     tid: TorrentId,
     new_preset_id: &str,
-) -> Result<(), SudoratioError> {
+) -> Result<bool, SudoratioError> {
     let new_preset = inner
         .presets
         .get(new_preset_id)
         .ok_or(SudoratioError::PresetNotFound)?;
     let prev_preset_id = preset_id_of(inner, tid).ok_or(SudoratioError::TorrentNotFound)?;
     if prev_preset_id == new_preset_id {
-        return Ok(());
+        return Ok(false);
     }
-    let was_active = match inner.torrents.get(&tid) {
-        Some(e) => e.lifecycle().is_active(),
-        None => return Err(SudoratioError::TorrentNotFound),
-    };
 
     // Cross-client moves are rejected: a fresh peer_id mid-session would
     // announce non-zero counters, which a real client never does.
-    let active_default = inner
-        .active_profile
-        .read()
-        .await
-        .as_ref()
-        .map(|p| p.0.clone());
-    let old_profile = inner
-        .torrents
-        .get(&tid)
-        .and_then(|e| inner.usable_pin(&e.policy_snapshot()))
-        .or_else(|| active_default.clone());
+    let old_profile = inner.resolve_profile_for_torrent(tid).await;
     let new_profile = inner
-        .usable_pin(&new_preset.policy.load())
-        .or_else(|| active_default.clone());
+        .effective_profile(&new_preset.policy.load_full())
+        .await;
     if old_profile != new_profile {
         return Err(SudoratioError::PresetClientMismatch);
     }
 
-    let no_free_slot = was_active
+    let evict = super::is_active(inner, tid)
         && count_active_in_preset(inner, new_preset_id) >= cap_for_preset(inner, new_preset_id);
-
-    if no_free_slot {
-        stop_torrent(inner, tid, StopMode::Announce).await;
-    }
-
-    if let Some(e) = inner.torrents.get(&tid) {
-        e.set_preset(new_preset_id.to_string(), new_preset.policy.clone());
-        if no_free_slot {
-            e.set_lifecycle(TorrentState::Queued);
-        }
-    } else {
-        return Err(SudoratioError::TorrentNotFound);
-    }
+    inner
+        .torrents
+        .get(&tid)
+        .ok_or(SudoratioError::TorrentNotFound)?
+        .set_preset(new_preset_id.to_string(), new_preset.policy.clone());
+    let stopped = evict && leave_swarm(inner, tid, TorrentState::Queued);
     inner.bandwidth.sync_torrent_to_policy(tid, &inner.torrents);
-
-    try_fill_slots(inner).await;
-    Ok(())
-}
-
-/// Remove from the engine entirely.
-pub(crate) async fn remove_torrent(inner: &Engine, tid: TorrentId) -> Result<(), SudoratioError> {
-    let info_hash_bytes = match inner.torrents.get(&tid) {
-        Some(e) => e.info_hash_bytes,
-        None => return Err(SudoratioError::TorrentNotFound),
-    };
-    stop_torrent(inner, tid, StopMode::Announce).await;
-    inner.forget_torrent_announce_keys(info_hash_bytes);
-    inner.torrents.remove(&tid);
-    try_fill_slots(inner).await;
-    Ok(())
+    Ok(stopped)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::config::EngineConfig;
     use crate::preset::{PresetPolicy, PresetPolicyUpdate, DEFAULT_PRESET_ID};
     use crate::state::Engine;
-    use crate::torrent::MetainfoTorrent;
+    use crate::torrent::{MetainfoTorrent, TorrentQuery};
 
     fn engine_with_cap(cap: usize) -> std::sync::Arc<Engine> {
         let e = Engine::new_in_memory(EngineConfig::default());
@@ -312,7 +267,7 @@ mod tests {
         e
     }
 
-    fn meta(name: &str, hash: u8) -> MetainfoTorrent {
+    pub(crate) fn meta(name: &str, hash: u8) -> MetainfoTorrent {
         MetainfoTorrent {
             name: name.into(),
             info_hash: hex::encode([hash; 20]),
@@ -364,13 +319,39 @@ mod tests {
     async fn paused_torrent_is_ineligible() {
         let engine = engine_with_cap(2);
         let id = engine.add_torrent_metainfo(meta("p", 7)).await.unwrap();
-        engine.pause_torrent(id).await.unwrap();
+        assert!(engine.pause_torrents(&[id]).await.is_empty());
         let stats = engine.stats().await;
         assert_eq!(stats.active_torrents, 0);
         assert_eq!(stats.waiting_torrents, 0);
-        engine.resume_torrent(id).await.unwrap();
+        assert!(engine.resume_torrents(&[id]).await.is_empty());
         assert_eq!(engine.stats().await.active_torrents, 1);
         engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resume_forgets_earlier_failures() {
+        let engine = engine_with_cap(1);
+        let id = engine.add_torrent_metainfo(meta("a", 1)).await.unwrap();
+        for _ in 0..5 {
+            engine.bump_consecutive_fails(id);
+        }
+        assert!(engine.export_torrent(id).unwrap().tracker_failing);
+        assert!(engine.pause_torrents(&[id]).await.is_empty());
+        assert!(engine.resume_torrents(&[id]).await.is_empty());
+        assert_eq!(engine.bump_consecutive_fails(id), 1);
+    }
+
+    #[tokio::test]
+    async fn current_tracker_follows_failover() {
+        let engine = engine_with_cap(1);
+        let mut torrent = meta("a", 1);
+        let (first, second) = ("http://127.0.0.1:1/a", "http://127.0.0.1:1/b");
+        torrent.trackers.tiers = vec![vec![first.into()], vec![second.into()]];
+        let id = engine.add_torrent_metainfo(torrent).await.unwrap();
+        let current = || engine.export_torrent(id).unwrap().current_tracker;
+        assert_eq!(current().as_deref(), Some(first));
+        engine.torrents.get(&id).unwrap().advance_tracker();
+        assert_eq!(current().as_deref(), Some(second));
     }
 
     #[tokio::test]
@@ -380,9 +361,40 @@ mod tests {
             let name = format!("t{i}");
             engine.add_torrent_metainfo(meta(&name, i)).await.unwrap();
         }
-        let (items, total) = engine.list_torrents_paginated(None, 1, 2).await;
+        let (items, total) = engine.list_torrents_paginated(&TorrentQuery {
+            offset: 1,
+            limit: 2,
+            ..Default::default()
+        });
         let names: Vec<_> = items.iter().map(|t| t.name.as_str()).collect();
         assert_eq!((names, total), (vec!["t3", "t9"], 4));
+        engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn bulk_pause_frees_every_slot_before_refilling() {
+        let engine = engine_with_cap(2);
+        let mut ids = Vec::new();
+        for i in 1..=4 {
+            let name = format!("t{i}");
+            ids.push(engine.add_torrent_metainfo(meta(&name, i)).await.unwrap());
+        }
+        let unknown = crate::torrent::TorrentId([99; 20]);
+        // t3 is queued: refilling between the pauses would start it and then stop it again.
+        let failed = engine
+            .pause_torrents(&[ids[0], ids[1], ids[2], unknown])
+            .await;
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, unknown);
+        assert_eq!(
+            engine
+                .read_announces(&ids[2].to_string(), 9, None, None)
+                .unwrap()
+                .1,
+            0
+        );
+        let stats = engine.stats().await;
+        assert_eq!((stats.active_torrents, stats.waiting_torrents), (1, 0));
         engine.shutdown().await;
     }
 

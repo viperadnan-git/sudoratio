@@ -63,7 +63,7 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(AppState {
         core: core.clone(),
         auth_token,
-        system: Arc::new(SystemMonitor::new(args.config_dir.clone())?),
+        system: SystemMonitor::new(args.config_dir.clone())?,
     });
 
     state

@@ -3,14 +3,16 @@
 import {
   type QueryClient,
   queryOptions,
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
 
 import { api } from "@/lib/api";
-import { recordSpeeds } from "@/lib/speed-history";
 import type {
+  AnnouncesPage,
   ClientProfileSummary,
   ConfigBody,
   ConfigUpdate,
@@ -22,6 +24,7 @@ import type {
   SeedingStatus,
   SystemUsage,
   Torrent,
+  TorrentActionResult,
   TorrentsPage,
 } from "@/lib/types";
 
@@ -32,15 +35,14 @@ export const qk = {
   profiles: ["profiles"] as const,
   stats: ["stats"] as const,
   system: ["system"] as const,
-  torrents: (presetId?: string | null, offset = 0, limit = 50) =>
-    ["torrents", { presetId: presetId ?? null, offset, limit }] as const,
+  torrents: (query: string) => ["torrents", { query }] as const,
   torrent: (infoHash: string) => ["torrents", infoHash] as const,
-  announces: (infoHash: string, limit: number, offset: number) =>
-    ["torrents", infoHash, "announces", limit, offset] as const,
+  announces: (infoHash: string) => ["torrents", infoHash, "announces"] as const,
   presets: ["presets"] as const,
 };
 
 export function invalidateTorrents(qc: QueryClient) {
+  qc.invalidateQueries({ queryKey: qk.stats });
   return qc.invalidateQueries({ queryKey: ["torrents"] });
 }
 
@@ -124,33 +126,46 @@ export function useSystemUsage() {
   });
 }
 
-export interface UseTorrentsOptions {
-  presetId?: string | null;
-  offset?: number;
-  limit?: number;
+export type TorrentSort =
+  | "name"
+  | "state"
+  | "size"
+  | "ratio"
+  | "upload_speed"
+  | "download_speed"
+  | "seeders"
+  | "next_announce";
+
+export interface TorrentsQuery {
+  presetId: string;
+  status: "all" | "active" | "queued" | "stopped" | "attention";
+  search: string;
+  sort: TorrentSort;
+  desc: boolean;
+  limit: number;
 }
 
-export function useTorrents({
-  presetId,
-  offset = 0,
-  limit = 50,
-}: UseTorrentsOptions = {}) {
-  const filterId = presetId && presetId !== "all" ? presetId : null;
+export function useTorrents(q: TorrentsQuery) {
+  const params = new URLSearchParams({
+    sort: q.sort,
+    desc: String(q.desc),
+    limit: String(q.limit),
+  });
+  if (q.presetId !== "all") params.set("preset_id", q.presetId);
+  if (q.status !== "all") params.set("status", q.status);
+  if (q.search.trim()) params.set("search", q.search.trim());
+  const query = params.toString();
   return useQuery({
-    queryKey: qk.torrents(filterId, offset, limit),
-    queryFn: () => {
-      const params = new URLSearchParams();
-      params.set("offset", String(offset));
-      params.set("limit", String(limit));
-      if (filterId) params.set("preset_id", filterId);
-      return api<TorrentsPage>(`/api/v1/torrents?${params.toString()}`);
-    },
+    queryKey: qk.torrents(query),
+    // Typing in the search box drops the request for the previous letter.
+    queryFn: ({ signal }) =>
+      api<TorrentsPage>(`/api/v1/torrents?${query}`, { signal }),
     refetchInterval: 2_000,
     placeholderData: (prev) => prev,
   });
 }
 
-export function useTorrent(infoHash: string | undefined) {
+export function useTorrent(infoHash: string) {
   const qc = useQueryClient();
   return useQuery({
     // The list already holds the torrent, so the sheet opens at its final size.
@@ -158,40 +173,67 @@ export function useTorrent(infoHash: string | undefined) {
       qc
         .getQueriesData<{ items?: Torrent[] }>({ queryKey: ["torrents"] })
         .flatMap(([, data]) => data?.items ?? [])
-        .find((t) => t.info_hash === infoHash),
-    queryKey: infoHash ? qk.torrent(infoHash) : ["torrents", "__none__"],
+        .find((t) => t.id === infoHash),
+    queryKey: qk.torrent(infoHash),
     queryFn: () => api<Torrent>(`/api/v1/torrents/${infoHash}`),
-    enabled: !!infoHash,
     refetchInterval: 2_000,
   });
 }
 
-export function useTorrentAnnounces(
-  infoHash: string | undefined,
-  limit = 25,
-  offset = 0,
-) {
-  return useQuery({
-    queryKey: infoHash
-      ? qk.announces(infoHash, limit, offset)
-      : ["announces", "__none__"],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      params.set("limit", String(limit));
-      params.set("offset", String(offset));
-      return api<import("@/lib/types").AnnouncesPage>(
-        `/api/v1/torrents/${infoHash}/announces?${params.toString()}`,
-      );
-    },
-    enabled: !!infoHash,
-    placeholderData: (prev) => prev,
-    refetchInterval: 5_000,
-    refetchIntervalInBackground: false,
+const ANNOUNCES_PAGE_SIZE = 50;
+/** Past this many newer announces, reload instead of polling an ever longer list. */
+const MAX_NEWER = 100;
+
+/**
+ * Announce history, newest first. Saved announces never change, so loaded pages are kept
+ * and only what came after them is polled.
+ */
+export function useTorrentAnnounces(infoHash: string) {
+  const fetchPage = (query: string) =>
+    api<AnnouncesPage>(`/api/v1/torrents/${infoHash}/announces?${query}`);
+  const history = useInfiniteQuery({
+    queryKey: qk.announces(infoHash),
+    initialPageParam: null as number | null,
+    queryFn: ({ pageParam }) =>
+      fetchPage(
+        `limit=${ANNOUNCES_PAGE_SIZE}${pageParam === null ? "" : `&before=${pageParam}`}`,
+      ),
+    getNextPageParam: (last) =>
+      last.items.length < ANNOUNCES_PAGE_SIZE
+        ? undefined
+        : last.items[last.items.length - 1].seq,
+    staleTime: Number.POSITIVE_INFINITY,
   });
+  const pages = history.data?.pages;
+  const newest = pages?.[0].items[0]?.seq ?? -1;
+  const newer = useQuery({
+    queryKey: [...qk.announces(infoHash), "after", newest],
+    queryFn: () => fetchPage(`limit=${MAX_NEWER}&after=${newest}`),
+    enabled: pages !== undefined,
+    refetchInterval: 5_000,
+  });
+  const overflow = newer.data?.items.length === MAX_NEWER;
+  const { refetch } = history;
+  useEffect(() => {
+    if (overflow) refetch();
+  }, [overflow, refetch]);
+
+  const items = useMemo(
+    () => [
+      ...(newer.data?.items ?? []),
+      ...(pages ?? []).flatMap((p) => p.items),
+    ],
+    [newer.data, pages],
+  );
+  return {
+    items,
+    total: newer.data?.total ?? pages?.[0].total ?? 0,
+    history,
+  };
 }
 
+/** Adding many must not reload the list after each: call `invalidateTorrents` when done. */
 export function useAddTorrent() {
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({
       file,
@@ -219,68 +261,27 @@ export function useAddTorrent() {
         rawBody: true,
       });
     },
-    onSuccess: () => invalidateTorrents(qc),
   });
 }
 
-export function usePauseTorrent() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (infoHash: string) =>
-      api(`/api/v1/torrents/${infoHash}/pause`, { method: "POST" }),
-    onSuccess: () => invalidateTorrents(qc),
-  });
-}
+export type TorrentAction =
+  "pause" | "resume" | "delete" | "announce" | "preset";
 
-export function useResumeTorrent() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (infoHash: string) =>
-      api(`/api/v1/torrents/${infoHash}/resume`, { method: "POST" }),
-    onSuccess: () => invalidateTorrents(qc),
-  });
-}
-
-export function useDeleteTorrent() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (infoHash: string) =>
-      api(`/api/v1/torrents/${infoHash}`, { method: "DELETE" }),
-    onSuccess: () => invalidateTorrents(qc),
-  });
-}
-
-export function useAnnounceTorrent() {
+export function useTorrentAction() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({
-      infoHash,
-      event,
+      kind,
+      infoHashes,
+      params,
     }: {
-      infoHash: string;
-      event: "none" | "started" | "stopped" | "completed";
+      kind: TorrentAction;
+      infoHashes: string[];
+      params?: Record<string, unknown>;
     }) =>
-      api(`/api/v1/torrents/${infoHash}/announce`, {
+      api<TorrentActionResult>(`/api/v1/torrents/${kind}`, {
         method: "POST",
-        body: { event },
-      }),
-    onSuccess: () => invalidateTorrents(qc),
-  });
-}
-
-export function useAssignTorrentPreset() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      infoHash,
-      presetId,
-    }: {
-      infoHash: string;
-      presetId: string;
-    }) =>
-      api(`/api/v1/torrents/${infoHash}/preset`, {
-        method: "POST",
-        body: { preset_id: presetId },
+        body: { info_hashes: infoHashes, ...params },
       }),
     onSuccess: () => invalidateTorrents(qc),
   });
@@ -288,11 +289,9 @@ export function useAssignTorrentPreset() {
 
 export const presetsQuery = queryOptions({
   queryKey: qk.presets,
-  queryFn: async () => {
-    const presets = await api<Preset[]>("/api/v1/presets");
-    recordSpeeds(presets);
-    return presets;
-  },
+  queryFn: () => api<Preset[]>("/api/v1/presets"),
+  // The poll interval: mounting another reader does not fetch again.
+  staleTime: 5_000,
 });
 
 export function usePresets() {
@@ -387,19 +386,16 @@ export interface ClientSource {
   toml: string;
 }
 
-export function useClientSource(client: string | null) {
-  return useQuery({
-    queryKey: client
-      ? (["clients", client, "source"] as const)
-      : ["clients", "__none__"],
+export const clientSourceQuery = (client: string) =>
+  queryOptions({
+    queryKey: ["clients", client, "source"],
     queryFn: () =>
-      api<ClientSource>(
-        `/api/v1/clients/${encodeURIComponent(client ?? "")}/source`,
-      ),
-    enabled: !!client,
+      api<ClientSource>(`/api/v1/clients/${encodeURIComponent(client)}/source`),
     staleTime: 60_000,
   });
-}
+
+export const useClientSource = (client: string | null) =>
+  useQuery({ ...clientSourceQuery(client ?? ""), enabled: !!client });
 
 export function useDeleteClient() {
   const qc = useQueryClient();

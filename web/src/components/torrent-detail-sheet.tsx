@@ -1,16 +1,15 @@
 import { Link } from "@tanstack/react-router";
+import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, X } from "lucide-react";
 import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  X,
-} from "lucide-react";
-import { useEffect, useState } from "react";
+  memo,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
+import { DownloadProgress } from "@/components/download-progress";
 import { NextAnnounce } from "@/components/next-announce";
 import { PresetPill } from "@/components/preset-pill";
 import { RatioBadge } from "@/components/ratio-badge";
@@ -23,48 +22,54 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Progress } from "@/components/ui/progress";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import { Progress } from "@/components/ui/progress";
+import { Spinner } from "@/components/ui/spinner";
 import { useLast } from "@/hooks/use-last";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { previousSuccesses, sinceLast } from "@/lib/announces";
+import { fmtEta, secondsLeft } from "@/lib/eta";
 import {
   downloadProgress,
   fmtBytes,
   fmtDuration,
+  fmtPercent,
   fmtRatio,
   fmtRelativeTime,
   fmtSpeed,
 } from "@/lib/format";
 import { usePresets, useTorrent, useTorrentAnnounces } from "@/lib/queries";
-import type {
-  AnnouncesPage,
-  AnnounceTrace,
-  Preset,
-  Torrent,
-} from "@/lib/types";
+import { torrentRatio } from "@/lib/ratio";
+import type { AnnounceTrace, Preset, Torrent } from "@/lib/types";
 
 interface Props {
   infoHash: string | null;
   onClose: () => void;
 }
 
-const ANNOUNCES_PAGE_SIZE = 25;
-
 export function TorrentDetailSheet({ infoHash, onClose }: Props) {
   const shown = useLast(infoHash);
+  const wide = useMediaQuery("(min-width: 40rem)");
   return (
-    <Sheet open={!!infoHash} onOpenChange={(v) => !v && onClose()}>
-      <SheetContent showCloseButton={false}>
+    <Drawer
+      autoFocus
+      direction={wide ? "right" : "bottom"}
+      handleOnly={wide}
+      open={!!infoHash}
+      onOpenChange={(v) => !v && onClose()}
+    >
+      <DrawerContent>
         {shown && (
           <TorrentDetail key={shown} infoHash={shown} onClose={onClose} />
         )}
-      </SheetContent>
-    </Sheet>
+      </DrawerContent>
+    </Drawer>
   );
 }
 
@@ -77,12 +82,7 @@ function TorrentDetail({
 }) {
   const torrent = useTorrent(infoHash);
   const presets = usePresets();
-  const [page, setPage] = useState(0);
-  const announces = useTorrentAnnounces(
-    infoHash,
-    ANNOUNCES_PAGE_SIZE,
-    page * ANNOUNCES_PAGE_SIZE,
-  );
+  const scroller = useRef<HTMLDivElement>(null);
   const t = torrent.data;
   const preset = t
     ? (presets.data?.find((p) => p.id === t.preset_id) ?? null)
@@ -90,12 +90,12 @@ function TorrentDetail({
 
   return (
     <>
-      <SheetHeader className="flex-row items-start gap-2 pb-4">
+      <DrawerHeader className="flex-row items-start gap-2 pb-4">
         <div className="min-w-0 flex-1">
-          <SheetTitle className="break-words">
+          <DrawerTitle className="break-words">
             {t?.name ?? (torrent.isLoading ? "Loading…" : "Torrent not found")}
-          </SheetTitle>
-          <SheetDescription asChild>
+          </DrawerTitle>
+          <DrawerDescription asChild>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
               {t && <TorrentStatusBadge t={t} />}
               {preset && (
@@ -108,28 +108,37 @@ function TorrentDetail({
                   <PresetPill color={preset.color} name={preset.name} />
                 </Link>
               )}
+              {t && t.state !== "downloading" && (
+                <span className="text-xs tabular-nums">{fmtBytes(t.size)}</span>
+              )}
               {t?.download_before_seed && (
                 <span className="text-xs">Downloads first</span>
               )}
             </div>
-          </SheetDescription>
+          </DrawerDescription>
         </div>
-        {t && <TorrentActions t={t} />}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onClose}
-          aria-label="Close"
-        >
-          <X />
-        </Button>
-      </SheetHeader>
+        {/* Centres the buttons on the title's first line. */}
+        <div className="-mt-1.5 -mr-1.5 flex gap-1">
+          {t && <TorrentActions t={t} />}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <X />
+          </Button>
+        </div>
+      </DrawerHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-fade px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      <div
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-fade px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+      >
         {t && (
           <div className="space-y-7">
             <Goal t={t} preset={preset} />
-            <Metrics t={t} preset={preset} />
+            <Metrics t={t} />
             {t.info_hash && (
               <section>
                 <SectionTitle>Info hash</SectionTitle>
@@ -141,15 +150,8 @@ function TorrentDetail({
                 </div>
               </section>
             )}
-            <Trackers tiers={t.trackers.tiers} />
-            <Announces
-              page={announces.data ?? null}
-              pageIndex={page}
-              pageSize={ANNOUNCES_PAGE_SIZE}
-              onPageChange={setPage}
-              isLoading={announces.isLoading}
-              isFetching={announces.isFetching}
-            />
+            <Trackers t={t} />
+            <Announces infoHash={infoHash} scroller={scroller} />
           </div>
         )}
       </div>
@@ -167,37 +169,35 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 function Goal({ t, preset }: { t: Torrent; preset: Preset | null }) {
   const downloaded = downloadProgress(t);
   if (downloaded !== null) {
-    const percent = `${Math.floor(downloaded * 100)}%`;
     return (
       <section>
-        <p className="text-6xl leading-none">{percent}</p>
-        <p className="mt-2 text-muted-foreground tabular-nums">
-          {fmtBytes(t.left)} left of {fmtBytes(t.size)}
-        </p>
-        <Progress
-          className="mt-4 h-8"
-          value={downloaded * 100}
-          indicatorClassName="bg-signal"
-          aria-label="Downloaded"
-          aria-valuetext={percent}
-        />
+        <p className="text-4xl leading-none">{fmtPercent(downloaded)}</p>
+        <GoalCaption t={t} target={-1}>
+          {fmtBytes((t.size ?? 0) - (t.left ?? 0))} / {fmtBytes(t.size)}
+        </GoalCaption>
+        <DownloadProgress progress={downloaded} className="mt-4 h-5" />
       </section>
     );
   }
   const target = preset?.policy.upload_ratio_target ?? -1;
-  const ratio = t.size ? (t.uploaded ?? 0) / t.size : 0;
+  const ratio = torrentRatio(t);
   return (
     <section>
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-        <p className="text-6xl leading-none">{fmtRatio(t.uploaded, t.size)}</p>
+        <p className="text-4xl leading-none tabular-nums">
+          {fmtRatio(t.uploaded, t.size)}
+          {target > 0 && (
+            <span className="text-xl text-muted-foreground"> / {target}</span>
+          )}
+        </p>
         <RatioBadge t={t} explain />
       </div>
-      <p className="mt-2 text-muted-foreground tabular-nums">
-        {target > 0 ? `Ratio, target ${target}` : "Ratio, no target"}
-      </p>
+      <GoalCaption t={t} target={target}>
+        {target > 0 ? "Ratio / target" : "Ratio"}
+      </GoalCaption>
       {target > 0 && (
         <Progress
-          className="mt-4 h-8"
+          className="mt-4 h-5"
           value={Math.min(1, ratio / target) * 100}
           indicatorClassName="bg-success"
           aria-label="Ratio target reached"
@@ -208,29 +208,45 @@ function Goal({ t, preset }: { t: Torrent; preset: Preset | null }) {
   );
 }
 
-/* ───────────────────────────── metrics ─────────────────────────── */
-
-function timeLeft(t: Torrent, preset: Preset | null): string {
-  if (t.state === "downloading") {
-    const left = t.left ?? 0;
-    if (left <= 0) return "—";
-    return t.download_speed ? fmtDuration(left / t.download_speed) : "∞";
-  }
-  const target = preset?.policy.upload_ratio_target ?? -1;
-  const size = t.size ?? 0;
-  if (t.state !== "seeding" || target <= 0 || size <= 0) return "—";
-  const remaining = target * size - (t.uploaded ?? 0);
-  if (remaining <= 0) return "Reached";
-  return t.upload_speed ? fmtDuration(remaining / t.upload_speed) : "∞";
+/** What the bar below measures, and when it fills up. */
+function GoalCaption({
+  t,
+  target,
+  children,
+}: {
+  t: Torrent;
+  target: number;
+  children: React.ReactNode;
+}) {
+  const left = secondsLeft(t, target);
+  const downloading = t.state === "downloading";
+  return (
+    <p className="mt-2 flex flex-wrap justify-between gap-x-4 text-muted-foreground tabular-nums">
+      <span>{children}</span>
+      {left !== null && (
+        <span>
+          {left === 0
+            ? downloading
+              ? "Done"
+              : "Target reached"
+            : left === Infinity
+              ? "Stalled"
+              : `${downloading ? "Done" : "Target"} in ${fmtEta(left)}`}
+        </span>
+      )}
+    </p>
+  );
 }
 
-function Metrics({ t, preset }: { t: Torrent; preset: Preset | null }) {
+/* ───────────────────────────── metrics ─────────────────────────── */
+
+function Metrics({ t }: { t: Torrent }) {
   const interval = t.announce_interval
-    ? `${fmtDuration(t.announce_interval)}${t.min_announce_interval ? `, min ${fmtDuration(t.min_announce_interval)}` : ""}`
+    ? `${fmtDuration(t.announce_interval)}${t.min_announce_interval ? ` / ${fmtDuration(t.min_announce_interval)}` : ""}`
     : "—";
 
   return (
-    <dl className="grid grid-cols-2 gap-x-6 gap-y-5 tabular-nums sm:grid-cols-3">
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-5 tabular-nums sm:grid-cols-4">
       <Metric label="Upload speed">
         <ArrowUp className="size-4 text-success" aria-hidden="true" />
         {fmtSpeed(t.upload_speed)}
@@ -239,21 +255,18 @@ function Metrics({ t, preset }: { t: Torrent; preset: Preset | null }) {
         <ArrowDown className="size-4 text-signal" aria-hidden="true" />
         {fmtSpeed(t.download_speed)}
       </Metric>
-      <Metric
-        label={t.state === "downloading" ? "Download done in" : "Target in"}
-      >
-        {timeLeft(t, preset)}
-      </Metric>
       <Metric label="Uploaded">{fmtBytes(t.uploaded)}</Metric>
       <Metric label="Downloaded">{fmtBytes(t.downloaded)}</Metric>
-      <Metric label="Size">{fmtBytes(t.size)}</Metric>
       <Metric label="Seeders">{t.seeders ?? "—"}</Metric>
       <Metric label="Leechers">{t.leechers ?? "—"}</Metric>
-      <Metric label="Left">{fmtBytes(t.left)}</Metric>
       <Metric label="Next announce">
         <NextAnnounce t={t} bar className="items-start" />
       </Metric>
-      <Metric label="Announce interval">{interval}</Metric>
+      <Metric label="Interval / minimum">{interval}</Metric>
+      {/* A download shows this above; otherwise it was stopped part way. */}
+      {t.state !== "downloading" && !!t.left && (
+        <Metric label="Left to download">{fmtBytes(t.left)}</Metric>
+      )}
     </dl>
   );
 }
@@ -268,66 +281,102 @@ function Metric({
   return (
     <div>
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 flex items-center gap-1 text-base font-medium">
-        {children}
-      </dd>
+      <dd className="mt-1 flex items-center gap-1 font-medium">{children}</dd>
     </div>
   );
 }
 
 /* ───────────────────────────── trackers ────────────────────────── */
 
-function Trackers({ tiers }: { tiers: string[][] | undefined }) {
-  const groups = (tiers ?? []).filter((t) => t.length > 0);
+/** The tracker in use; the rest are a tap away. */
+function Trackers({ t }: { t: Torrent }) {
+  const tiers = t.trackers.tiers;
+  const current = t.current_tracker ?? tiers.flat()[0];
+  const others = tiers
+    .map((urls, i) => ({
+      tier: i + 1,
+      urls: urls.filter((url) => url !== current),
+    }))
+    .filter(({ urls }) => urls.length > 0);
+  const count = others.reduce((n, { urls }) => n + urls.length, 0);
   return (
     <section>
-      <SectionTitle>Trackers</SectionTitle>
-      {groups.length === 0 ? (
+      <SectionTitle>{count > 0 ? "Current tracker" : "Tracker"}</SectionTitle>
+      {!current ? (
         <p className="mt-2 text-muted-foreground">No HTTP trackers</p>
       ) : (
-        groups.map((tier, ti) => (
-          <div key={tier.join("|")} className="mt-2">
-            {groups.length > 1 && (
-              <p className="mb-1 text-xs text-muted-foreground">
-                Tier {ti + 1}
-              </p>
-            )}
-            <ul className="divide-y rounded-2xl bg-muted px-4">
-              {tier.map((url) => (
-                <li key={url} className="py-3 font-mono text-xs break-all">
-                  {url}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))
+        <Collapsible className="mt-2 overflow-hidden rounded-2xl bg-muted">
+          <TrackerUrl url={current} />
+          {count > 0 && (
+            <>
+              <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between border-t px-4 text-left text-muted-foreground transition-colors hover:bg-accent -outline-offset-2">
+                {count} more
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-4 shrink-0 transition-transform group-data-[state=open]:rotate-180"
+                />
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                {others.map(({ tier, urls }) => (
+                  <div key={tier} className="border-t">
+                    {tiers.length > 1 && (
+                      <p className="px-4 pt-2 text-xs text-muted-foreground">
+                        Tier {tier}
+                      </p>
+                    )}
+                    <ul className="divide-y">
+                      {urls.map((url) => (
+                        <li key={url}>
+                          <TrackerUrl url={url} />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </CollapsibleContent>
+            </>
+          )}
+        </Collapsible>
       )}
     </section>
+  );
+}
+
+function TrackerUrl({ url }: { url: string }) {
+  return (
+    <div className="flex items-center gap-2 py-1.5 pr-1.5 pl-4">
+      <code className="min-w-0 flex-1 font-mono text-xs break-all">{url}</code>
+      <CopyButton value={url} label="tracker URL" />
+    </div>
   );
 }
 
 /* ───────────────────────────── announces ─────────────────────────── */
 
 function Announces({
-  page,
-  pageIndex,
-  pageSize,
-  onPageChange,
-  isLoading,
-  isFetching,
+  infoHash,
+  scroller,
 }: {
-  page: AnnouncesPage | null;
-  pageIndex: number;
-  pageSize: number;
-  onPageChange: (next: number) => void;
-  isLoading: boolean;
-  isFetching: boolean;
+  infoHash: string;
+  scroller: RefObject<HTMLDivElement | null>;
 }) {
-  // Server already returns newest-first; `items[i+1]` is the next-older entry for deltas.
-  const items = page?.items ?? [];
-  const total = page?.total ?? 0;
-  const start = pageIndex * pageSize;
-  const end = Math.min(start + items.length, total);
+  const { items, total, history } = useTorrentAnnounces(infoHash);
+  const { fetchNextPage, hasNextPage, isFetching, isError } = history;
+  const end = useRef<HTMLDivElement>(null);
+  const previous = useMemo(() => previousSuccesses(items), [items]);
+  const canLoad = hasNextPage && !isFetching && !isError;
+
+  // Observing again after each page reports at once if the end is still in reach,
+  // so a short page can't leave the list stuck.
+  useEffect(() => {
+    if (!canLoad || !end.current) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => entry.isIntersecting && fetchNextPage(),
+      { root: scroller.current, rootMargin: "0px 0px 600px" },
+    );
+    observer.observe(end.current);
+    return () => observer.disconnect();
+  }, [canLoad, fetchNextPage, scroller]);
 
   return (
     <section>
@@ -336,46 +385,47 @@ function Announces({
         <span className="text-muted-foreground tabular-nums">{total}</span>
       </div>
 
-      {items.length === 0 ? (
-        <p className="mt-2 text-muted-foreground">
-          {isLoading ? "Loading announces…" : "No announces yet"}
-        </p>
-      ) : (
-        <ul className="mt-2 divide-y max-sm:-mx-5 max-sm:border-y sm:overflow-hidden sm:rounded-2xl sm:bg-muted">
+      {items.length > 0 ? (
+        <ul
+          aria-busy={isFetching}
+          className="mt-2 divide-y max-sm:-mx-5 max-sm:border-y sm:overflow-hidden sm:rounded-2xl sm:bg-muted"
+        >
           {items.map((a, i) => (
             <AnnounceLine
-              key={`${a.announced_at}-${a.tracker_index}-${a.event}`}
+              key={a.seq}
               a={a}
-              prev={items[i + 1]}
+              prev={previous[i]}
+              ago={fmtRelativeTime(a.announced_at)}
+              prevAgo={fmtRelativeTime(previous[i]?.announced_at)}
             />
           ))}
         </ul>
+      ) : (
+        !isError && (
+          <p className="mt-2 text-muted-foreground">
+            {history.isLoading ? "Loading announces…" : "No announces yet"}
+          </p>
+        )
       )}
 
-      {total > pageSize && (
-        <div className="mt-3 flex items-center justify-end gap-2 text-muted-foreground tabular-nums">
-          <span className="mr-auto">
-            {start + 1}–{end} of {total}
-          </span>
+      {isError ? (
+        <div className="mt-3 flex items-center justify-between gap-3 text-muted-foreground">
+          Could not load announces
           <Button
             variant="secondary"
-            size="icon-sm"
-            onClick={() => onPageChange(pageIndex - 1)}
-            disabled={pageIndex === 0 || isFetching}
-            aria-label="Newer announces"
+            size="sm"
+            disabled={isFetching}
+            onClick={() => (items.length ? fetchNextPage() : history.refetch())}
           >
-            <ChevronLeft />
-          </Button>
-          <Button
-            variant="secondary"
-            size="icon-sm"
-            onClick={() => onPageChange(pageIndex + 1)}
-            disabled={end >= total || isFetching}
-            aria-label="Older announces"
-          >
-            <ChevronRight />
+            Try again
           </Button>
         </div>
+      ) : (
+        hasNextPage && (
+          <div ref={end} className="grid h-12 place-items-center">
+            <Spinner aria-label="Loading older announces" />
+          </div>
+        )
       )}
     </section>
   );
@@ -388,24 +438,27 @@ const EVENT_LABEL: Record<AnnounceTrace["event"], string> = {
   completed: "Completed",
 };
 
-function AnnounceLine({ a, prev }: { a: AnnounceTrace; prev?: AnnounceTrace }) {
-  // Deltas vs previous announce. For up/down we show the *rate* (bytes/sec)
-  // computed as Δbytes / Δt; for `left` we keep the raw byte delta since it
-  // reflects download progress, not a sustained speed.
+/** Times come in as text, so a row redraws only when what it shows changes. */
+const AnnounceLine = memo(function AnnounceLine({
+  a,
+  prev,
+  ago,
+  prevAgo,
+}: {
+  a: AnnounceTrace;
+  /** The last successful announce before this one, once loaded. */
+  prev?: AnnounceTrace;
+  ago: string;
+  prevAgo: string;
+}) {
   const params = a.request.params;
-  const before = prev?.request.params;
-  const dtSec =
-    prev && a.announced_at > prev.announced_at
-      ? (a.announced_at - prev.announced_at) / 1000
-      : null;
-  const rate = (key: "uploaded" | "downloaded") =>
-    before && dtSec
-      ? signed((params[key] - before[key]) / dtSec, fmtSpeed)
-      : "";
+  const up = sinceLast(a, prev, "uploaded");
+  const down = sinceLast(a, prev, "downloaded");
+  const left = sinceLast(a, prev, "left");
 
   return (
     <Collapsible asChild>
-      <li>
+      <li className="[contain-intrinsic-size:auto_52px] [content-visibility:auto]">
         <CollapsibleTrigger className="group flex min-h-13 w-full items-center gap-3 px-5 py-2 sm:px-4 text-left transition-colors hover:bg-accent -outline-offset-2">
           <Badge variant={a.success ? "success" : "destructive"}>
             {a.success ? (
@@ -417,20 +470,24 @@ function AnnounceLine({ a, prev }: { a: AnnounceTrace; prev?: AnnounceTrace }) {
           </Badge>
           {a.success ? (
             <span className="flex min-w-0 flex-1 flex-wrap gap-x-3 text-muted-foreground tabular-nums">
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <ArrowUp
-                  aria-label="Uploaded"
-                  className="size-3.5 text-success"
-                />
-                {fmtBytes(params.uploaded)}
-              </span>
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <ArrowDown
-                  aria-label="Downloaded"
-                  className="size-3.5 text-signal"
-                />
-                {fmtBytes(params.downloaded)}
-              </span>
+              {!!up.bytes && (
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <ArrowUp
+                    aria-label="Uploaded since last"
+                    className="size-3.5 text-success"
+                  />
+                  {fmtChange(up.bytes)}
+                </span>
+              )}
+              {!!down.bytes && (
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <ArrowDown
+                    aria-label="Downloaded since last"
+                    className="size-3.5 text-signal"
+                  />
+                  {fmtChange(down.bytes)}
+                </span>
+              )}
             </span>
           ) : (
             <span className="min-w-0 flex-1 truncate text-muted-foreground">
@@ -438,7 +495,7 @@ function AnnounceLine({ a, prev }: { a: AnnounceTrace; prev?: AnnounceTrace }) {
             </span>
           )}
           <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-            {fmtRelativeTime(a.announced_at)}
+            {ago}
           </span>
           <ChevronDown
             aria-hidden="true"
@@ -453,23 +510,44 @@ function AnnounceLine({ a, prev }: { a: AnnounceTrace; prev?: AnnounceTrace }) {
             </p>
           )}
 
-          <DetailGroup title="Reported">
-            <DetailRow label="Uploaded">
-              {fmtBytes(params.uploaded)} <Delta>{rate("uploaded")}</Delta>
-            </DetailRow>
-            <DetailRow label="Downloaded">
-              {fmtBytes(params.downloaded)} <Delta>{rate("downloaded")}</Delta>
-            </DetailRow>
-            <DetailRow label="Left">
-              {fmtBytes(params.left)}{" "}
-              <Delta>
-                {before ? signed(params.left - before.left, fmtBytes) : ""}
-              </Delta>
-            </DetailRow>
-            <DetailRow label="Port">{params.port}</DetailRow>
-          </DetailGroup>
+          <div>
+            <h4 className="mb-1.5 font-medium">Transfer</h4>
+            <table className="w-full text-right tabular-nums [&_td]:py-0.5 [&_th]:font-normal [&_th]:text-muted-foreground">
+              <thead className="text-xs">
+                <tr>
+                  <td />
+                  <th scope="col">Speed</th>
+                  <th scope="col">Since last</th>
+                  <th scope="col">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                <TransferRow
+                  label="Uploaded"
+                  since={up}
+                  total={params.uploaded}
+                />
+                <TransferRow
+                  label="Downloaded"
+                  since={down}
+                  total={params.downloaded}
+                />
+                <TransferRow
+                  label="Left"
+                  since={{ ...left, speed: null }}
+                  total={params.left}
+                />
+              </tbody>
+            </table>
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              {prev
+                ? `Previous successful announce: ${prevAgo}`
+                : "No earlier successful announce to compare with"}
+            </p>
+          </div>
 
           <DetailGroup title="Request">
+            <DetailRow label="Port">{params.port}</DetailRow>
             <DetailRow label="Tracker">#{a.tracker_index}</DetailRow>
             <DetailRow label="Method">
               {a.request.method.toUpperCase()} {a.request.protocol}
@@ -500,15 +578,33 @@ function AnnounceLine({ a, prev }: { a: AnnounceTrace; prev?: AnnounceTrace }) {
       </li>
     </Collapsible>
   );
+});
+
+function fmtChange(bytes: number | null): string {
+  if (bytes === null) return "—";
+  if (bytes === 0) return fmtBytes(0);
+  return `${bytes > 0 ? "+" : "−"}${fmtBytes(Math.abs(bytes))}`;
 }
 
-function signed(n: number, fmt: (n: number) => string): string {
-  if (n === 0) return "";
-  return `${n > 0 ? "+" : "−"}${fmt(Math.abs(n))}`;
-}
-
-function Delta({ children }: { children: string }) {
-  return <span className="text-muted-foreground">{children}</span>;
+function TransferRow({
+  label,
+  since,
+  total,
+}: {
+  label: string;
+  since: ReturnType<typeof sinceLast>;
+  total: number;
+}) {
+  return (
+    <tr>
+      <th scope="row" className="text-left">
+        {label}
+      </th>
+      <td>{since.speed === null ? "—" : fmtSpeed(since.speed)}</td>
+      <td>{fmtChange(since.bytes)}</td>
+      <td>{fmtBytes(total)}</td>
+    </tr>
+  );
 }
 
 function Code({ children }: { children: string }) {

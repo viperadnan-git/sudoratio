@@ -88,10 +88,95 @@ pub struct SeedingStatus {
     pub max_active_torrents: usize,
     /// Currently in the active set (announces + bandwidth).
     pub active_torrents: usize,
+    /// The active ones that are still downloading.
+    pub downloading_torrents: usize,
     /// Waiting for a free slot (FIFO).
     pub waiting_torrents: usize,
     pub tracked_metainfo_torrents: usize,
+    /// Active, but their trackers keep failing.
+    pub attention_torrents: usize,
+    /// Byte totals over every torrent, except `left`: active downloads only.
+    pub uploaded: u64,
+    pub size: u64,
+    pub left: u64,
+    /// Seconds, at current speeds, until the next seeding torrent reaches its ratio target, and
+    /// until the first and last downloads finish. `None` when there is nothing to wait for;
+    /// infinite, so `null` in JSON, when stalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_target_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_done_secs: Option<f64>,
+    /// Leaves out stalled downloads unless all are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_done_secs: Option<f64>,
 }
+
+/// Which torrents to list, and in what order.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TorrentQuery {
+    pub preset_id: Option<String>,
+    pub status: Option<TorrentStatusFilter>,
+    /// Part of the name, in any case.
+    pub search: String,
+    pub sort: TorrentSort,
+    pub desc: bool,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+impl Default for TorrentQuery {
+    fn default() -> Self {
+        Self {
+            preset_id: None,
+            status: None,
+            search: String::new(),
+            sort: TorrentSort::Queue,
+            desc: false,
+            offset: 0,
+            limit: 50,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TorrentStatusFilter {
+    Active,
+    Queued,
+    Stopped,
+    /// Active, but its trackers keep failing.
+    Attention,
+}
+
+impl TorrentStatusFilter {
+    pub(crate) fn matches(self, state: TorrentState, tracker_failing: bool) -> bool {
+        match self {
+            Self::Active => state.is_active(),
+            Self::Queued => state == TorrentState::Queued,
+            Self::Stopped => state.is_stopped(),
+            Self::Attention => tracker_failing,
+        }
+    }
+}
+
+/// Ties keep queue order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TorrentSort {
+    Queue,
+    Name,
+    State,
+    Size,
+    Ratio,
+    UploadSpeed,
+    DownloadSpeed,
+    Seeders,
+    NextAnnounce,
+}
+
+/// Failures in a row, of every tracker, before a torrent needs attention.
+const FAILING_AFTER: u32 = 5;
 
 /// Internal BT-protocol phase. Drives `event=completed` and the `left=`
 /// query value; not part of the public state.
@@ -110,7 +195,6 @@ pub enum StopReason {
     UploadRatio,
     NoLeechers,
     TinySwarm,
-    TrackerFailed,
 }
 
 impl StopReason {
@@ -120,7 +204,6 @@ impl StopReason {
             Self::UploadRatio => "upload_ratio",
             Self::NoLeechers => "no_leechers",
             Self::TinySwarm => "tiny_swarm",
-            Self::TrackerFailed => "tracker_failed",
         }
     }
 }
@@ -235,7 +318,7 @@ pub enum AnnounceEvent {
 
 pub use crate::announce::trace::{
     AnnounceHttpHeader, AnnounceRequestParams, AnnounceRequestTrace, AnnounceResponseTrace,
-    AnnounceTrace,
+    AnnounceTrace, StoredAnnounce,
 };
 
 /// Engine-only runtime row (skipped from public JSON; persisted as a child row).
@@ -298,12 +381,21 @@ pub struct Torrent {
     pub reason: Option<StopReason>,
     pub download_before_seed: bool,
     pub trackers: TrackersHttp,
+    /// The one the next announce goes to. Changes when an announce fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_tracker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announce_interval: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_announce_interval: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_announced_at: Option<u64>,
+    /// When the next announce is due, in Unix ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_announce_at: Option<u64>,
+    /// Active, but every tracker has failed 5 times in a row. It keeps retrying.
+    #[serde(default)]
+    pub tracker_failing: bool,
     /// Lower runs first when promoting from `Queued`; stable across pause/resume.
     pub queue_position: u32,
     /// Owning preset id (`default` for the built-in).
@@ -324,18 +416,13 @@ pub struct TransferStats {
     pub left: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AnnounceOutcome {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+#[derive(Debug, Clone)]
+pub(crate) struct AnnounceOutcome {
     pub announce_interval: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_interval: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeders: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leechers: Option<u32>,
     /// Peers from the announce response (`peers` BEP-23/BEP-3 + `peers6` BEP-7). Consumed by `wire::spawn_dials`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<std::net::SocketAddr>,
 }
 
@@ -367,8 +454,8 @@ pub(crate) struct TorrentEntry {
     /// Total bytes uploaded; written by the bandwidth tick on every interval, hence atomic.
     pub(crate) uploaded: AtomicU64,
     pub(crate) state: Mutex<TorrentMutable>,
-    /// Set on every state mutation; cleared by the periodic persist task.
-    pub(crate) dirty: AtomicBool,
+    /// Set on every state mutation and by a failed save; cleared when a save is queued.
+    pub(crate) dirty: Arc<AtomicBool>,
     /// Owning preset id. Mutable via `Engine::move_torrent`.
     pub(crate) preset_id: parking_lot::RwLock<String>,
     /// Live policy snapshot — Arc-shared with the preset's `Preset.policy`.
@@ -391,8 +478,20 @@ pub(crate) struct TorrentMutable {
     pub announce_count: u64,
     pub last_seeders: Option<u32>,
     pub last_leechers: Option<u32>,
+    /// Unix-ms; `0` until one is scheduled.
+    pub next_announce_unix_ms: u64,
     /// Unix-ms when leechers first hit zero; `None` while leechers > 0.
     pub zero_leechers_since: Option<u64>,
+    /// Its `stopped` is not done yet. It must not start before that, or the tracker would see
+    /// `started` first and drop it.
+    pub leaving: bool,
+}
+
+impl TorrentMutable {
+    /// Queued and free to start.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.state == TorrentState::Queued && !self.leaving
+    }
 }
 
 impl TorrentEntry {
@@ -409,9 +508,8 @@ impl TorrentEntry {
         self.dirty.store(true, Ordering::Release);
     }
 
-    /// Returns prior dirty state and clears it.
-    pub(crate) fn take_dirty(&self) -> bool {
-        self.dirty.swap(false, Ordering::AcqRel)
+    pub(crate) fn clear_dirty(&self) {
+        self.dirty.swap(false, Ordering::AcqRel);
     }
 
     /// Derived from `(download_first, left)` — single source of truth, no drift.
@@ -513,12 +611,14 @@ impl TorrentEntry {
         v
     }
 
-    pub(crate) fn last_announce_interval_seconds(&self) -> u32 {
-        self.state.lock().last_announce_interval_seconds
+    pub(crate) fn tracker_count(&self) -> u32 {
+        self.tiers.read().iter().map(|t| t.len() as u32).sum()
     }
 
-    pub(crate) fn last_min_interval_seconds(&self) -> u32 {
-        self.state.lock().last_min_interval_seconds
+    pub(crate) fn tracker_failing(&self) -> bool {
+        let trackers = self.tracker_count().max(1);
+        let s = self.state.lock();
+        s.state.is_active() && s.consecutive_fails / trackers >= FAILING_AFTER
     }
 
     /// Derived: `0` for from-storage seeders, `size - left` otherwise.

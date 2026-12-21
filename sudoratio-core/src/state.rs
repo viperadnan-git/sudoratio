@@ -62,9 +62,6 @@ pub struct Engine {
     /// Optional fan-out for announce traces (set by the embedder to persist or stream history).
     /// `None` means traces are dropped after the engine reads what it needs from them.
     pub(crate) announce_sink: Mutex<Option<mpsc::UnboundedSender<(TorrentId, AnnounceTrace)>>>,
-    /// Doorbell for engine-driven state transitions (auto-pause, sim-download completion).
-    /// Consumer pattern: `engine.state_change_notify.notified().await` then drain via `take_dirty_ids`.
-    pub state_change_notify: Arc<Notify>,
     /// BT peer-listener bound port; `0` = not running.
     pub(crate) listening_port: AtomicU16,
     pub(crate) peer_listener_task: AsyncMutex<Option<tokio::task::JoinHandle<()>>>,
@@ -153,27 +150,10 @@ impl Engine {
         self.torrents.get(&tid).map(|e| e.uploaded()).unwrap_or(0)
     }
 
-    pub(crate) fn emit_state_change(&self, tid: TorrentId) {
-        let _ = tid;
-        self.state_change_notify.notify_one();
-    }
-
     /// Forward an announce trace to the embedder sink (optional) and persist to SQLite.
     pub(crate) fn emit_announce_trace(&self, tid: TorrentId, trace: AnnounceTrace) {
-        if let Some(t) = self.export_torrent(tid) {
-            if let Some(info_hash) = t.info_hash.clone() {
-                let db = self.db.clone();
-                let trace_clone = trace.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(e) = db
-                        .save_torrent(&t)
-                        .and_then(|_| db.append_announce(&info_hash, &trace_clone))
-                    {
-                        tracing::warn!(error = %e, "post-announce persist failed");
-                    }
-                });
-            }
-            self.clear_dirty(tid);
+        if let Some(e) = self.torrents.get(&tid) {
+            self.queue_save(tid, e.value(), Some(trace.clone()));
         }
         if let Some(tx) = self.announce_sink.lock().as_ref() {
             if tx.send((tid, trace)).is_err() {
@@ -205,11 +185,15 @@ impl Engine {
             trackers: TrackersHttp {
                 tiers: e.tiers.read().clone(),
             },
+            current_tracker: e.current_tracker(),
             announce_interval: (n > 0).then_some(snap.last_announce_interval_seconds),
             min_announce_interval: (n > 0 && snap.last_min_interval_seconds > 0)
                 .then_some(snap.last_min_interval_seconds),
             last_announced_at: (snap.last_successful_announce_unix_ms > 0)
                 .then_some(snap.last_successful_announce_unix_ms),
+            next_announce_at: (snap.state.is_active() && snap.next_announce_unix_ms > 0)
+                .then_some(snap.next_announce_unix_ms),
+            tracker_failing: e.tracker_failing(),
             queue_position: snap.queue_position,
             runtime: TorrentRuntime {
                 info_hash_bytes: e.info_hash_bytes,
@@ -230,15 +214,8 @@ impl Engine {
             .map(|e| self.torrent_snapshot(id, e.value()))
     }
 
-    /// Clears tracker identity caches keyed by this torrent’s info hash (after remove).
-    pub(crate) fn forget_torrent_announce_keys(&self, info_hash_bytes: Option<[u8; 20]>) {
-        if let Some(ih) = info_hash_bytes {
-            self.identities.forget_info_hash(&ih);
-        }
-    }
-
     /// Bandwidth tick: peer-aware speeds, upload accumulation, simulated download bytes, download→seed transition.
-    pub(crate) async fn transfer_tick(&self) {
+    pub(crate) async fn transfer_tick(self: &Arc<Self>) {
         self.bandwidth.tick_with_torrent_rows(&self.torrents);
         let tick_ms = self.bandwidth.tick_ms().max(1);
         let mut completed: Vec<TorrentId> = Vec::new();
@@ -279,33 +256,22 @@ impl Engine {
             self.orchestrator_notify.notify_one();
             self.bandwidth
                 .resample_many(completed.iter().copied(), &self.torrents);
-            for tid in &completed {
-                self.emit_state_change(*tid);
-            }
         }
 
         // Catch ratio overshoot or grace expiry within one bandwidth tick.
-        let active: Vec<TorrentId> = self
+        let mut stopped: Vec<TorrentId> = self
             .torrents
             .iter()
             .filter(|r| r.lifecycle().is_active())
             .map(|r| *r.key())
             .collect();
-        for tid in active {
-            if crate::scheduler::should_pause_tiny_swarm(self, tid) {
-                crate::scheduler::auto_pause(self, tid, crate::torrent::StopReason::TinySwarm)
-                    .await;
-                continue;
-            }
-            if crate::scheduler::should_pause_no_leechers(self, tid) {
-                crate::scheduler::auto_pause(self, tid, crate::torrent::StopReason::NoLeechers)
-                    .await;
-                continue;
-            }
-            if self.has_reached_upload_ratio_limit(tid) {
-                crate::scheduler::auto_pause(self, tid, crate::torrent::StopReason::UploadRatio)
-                    .await;
-            }
+        stopped.retain(|&tid| {
+            crate::scheduler::pause_reason(self, tid).is_some_and(|reason| {
+                crate::scheduler::slots::leave_swarm(self, tid, TorrentState::Stopped(reason))
+            })
+        });
+        if !stopped.is_empty() {
+            self.settle(stopped).await;
         }
     }
 }
