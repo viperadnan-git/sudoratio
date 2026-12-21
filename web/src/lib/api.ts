@@ -1,5 +1,5 @@
 // Fetch wrapper that injects Authorization: Bearer <hex> on every request.
-// On 401, clears the token (auth gate redirects to /login on next render).
+// On 401, clears the token (and opens /login, which returns here after sign-in).
 
 import { clearToken, getToken } from "@/lib/auth";
 
@@ -56,7 +56,10 @@ export async function api<T = unknown>(
   if (res.status === 401) {
     if (!opts.skipAuthReset) {
       clearToken();
-      window.location.replace("/login");
+      const { pathname, search } = window.location;
+      window.location.replace(
+        `/login?redirect=${encodeURIComponent(pathname + search)}`,
+      );
     }
     throw new ApiError(401, "unauthorized", "unauthorized");
   }

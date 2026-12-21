@@ -3,6 +3,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent } from "@/components/ui/drawer";
+import { isOnToast } from "@/components/ui/sonner";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { cn } from "@/lib/utils";
 
@@ -103,7 +104,8 @@ function DialogContent({
   const onBlocked = React.useContext(Blocked);
   const guards = {
     onEscapeKeyDown: onBlocked,
-    onPointerDownOutside: onBlocked,
+    onPointerDownOutside: (e: Event) =>
+      isOnToast(e) ? e.preventDefault() : onBlocked?.(),
   };
   const body = (
     <div className="relative flex min-h-0 flex-col">

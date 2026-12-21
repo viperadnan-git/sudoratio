@@ -1,30 +1,14 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 
 import { AppShell } from "@/components/app-shell";
-import { ApiError, api } from "@/lib/api";
-import { clearToken, getToken } from "@/lib/auth";
-
-let checkedToken: string | null = null;
+import { getToken } from "@/lib/auth";
 
 export const Route = createFileRoute("/_authed")({
-  // /health is unauthenticated by design — use a gated endpoint to verify
-  // the token. 401 → clear + bounce; other errors fall through.
-  beforeLoad: async ({ location }) => {
+  // Only checks that a token exists, so the page draws at once. `api` handles a rejected one.
+  beforeLoad: ({ location }) => {
     if (typeof window === "undefined") return;
-    const token = getToken();
-    if (!token) {
+    if (!getToken()) {
       throw redirect({ to: "/login", search: { redirect: location.href } });
-    }
-    // Once per token: this runs on every navigation, and later 401s are handled by `api`.
-    if (token === checkedToken) return;
-    try {
-      await api("/api/v1/config", { skipAuthReset: true });
-      checkedToken = token;
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearToken();
-        throw redirect({ to: "/login", search: { redirect: location.href } });
-      }
     }
   },
   component: AuthedLayout,
