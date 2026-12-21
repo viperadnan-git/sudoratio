@@ -212,7 +212,7 @@ Each entry holds the full request and response, including failures. Results are 
 
 ## Limitations
 
-Announces were compared with captures from Deluge 2.2.0 with libtorrent 2.0.11 and 2.1.3, qBittorrent 5.2.3 and 5.3.1, Transmission 4.1.5, rTorrent 0.16.30 and 0.16.31, BiglyBT 4.2.0.0, µTorrent 3.6.0 and BitTorrent 7.11.0. Other profiles have not been checked against a running client.
+Some profiles were compared with the running client; see [current status](updating-clients.md#current-status).
 
 Allow for these differences when you design an experiment or compare results with a real client.
 
