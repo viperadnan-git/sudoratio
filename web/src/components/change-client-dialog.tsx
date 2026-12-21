@@ -4,6 +4,7 @@ import { ClientSelect } from "@/components/client-select";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -97,14 +98,7 @@ export function ChangeClientDialog({
           </p>
         </div>
         <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} disabled={pending} />
           <Button
             type="button"
             onClick={() => value !== undefined && onConfirm(value)}

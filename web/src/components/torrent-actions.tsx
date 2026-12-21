@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/context-menu";
 import {
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -302,14 +303,7 @@ function ConfirmDialog({
           ))}
         </div>
         <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={onCancel}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
+          <DialogCancel onClick={onCancel} disabled={pending} />
           <Button
             type="button"
             variant={meta.confirmVariant}

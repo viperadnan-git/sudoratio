@@ -1,9 +1,9 @@
 // Pick a preset when adding or moving a torrent.
 
 import { Check } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -105,9 +105,7 @@ export function PresetPickerDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={() => onOpenChange(false)} />
         </DialogFooter>
       </DialogContent>
     </Dialog>

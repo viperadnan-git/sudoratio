@@ -6,6 +6,7 @@ import { PresetChip } from "@/components/preset-chip";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -90,13 +91,7 @@ export function PresetDeleteDialog({
         )}
 
         <DialogFooter>
-          <Button
-            variant="ghost"
-            onClick={() => onOpenChange(false)}
-            disabled={busy}
-          >
-            Cancel
-          </Button>
+          <DialogCancel onClick={() => onOpenChange(false)} disabled={busy} />
           <Button variant="destructive" onClick={onConfirm} disabled={busy}>
             {busy ? "Deleting…" : "Delete preset"}
           </Button>

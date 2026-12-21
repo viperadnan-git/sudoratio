@@ -294,7 +294,8 @@ function TorrentsPage() {
         <SlotsCard stats={stats} />
         <HostCard />
 
-        <Card bleed className="col-span-full gap-0 py-0">
+        {/* Edge to edge on phones, where the rows need the width. */}
+        <Card className="col-span-full gap-0 py-0 max-md:-mx-4 max-md:rounded-none max-md:border-0 max-md:[background:none]">
           <div className="flex flex-col gap-2 px-4 pt-1 pb-3 md:flex-row md:items-center md:py-3">
             <ToggleGroup
               type="single"
@@ -493,7 +494,7 @@ function TorrentsPage() {
               </Table>
             </div>
           ) : (
-            <ul className="divide-y border-t">
+            <ul className="divide-y border-t max-md:divide-input">
               {shown.map((t) => (
                 <ListItem key={t.id} {...rowProps(t)} />
               ))}
@@ -580,7 +581,7 @@ function SpeedCard({
     <section
       className={cn(
         "flex min-w-0 flex-col justify-between gap-3 rounded-3xl px-4 py-3 max-[22rem]:px-3",
-        up ? "bg-tile text-tile-foreground" : "bg-signal/16",
+        up ? "bg-tile/40 dark:bg-success/16" : "bg-signal/16",
       )}
     >
       <div>
@@ -588,7 +589,7 @@ function SpeedCard({
           <Icon
             aria-hidden="true"
             strokeWidth={2.5}
-            className={cn("size-4", !up && "text-signal")}
+            className={cn("size-4", up ? "text-success" : "text-signal")}
           />
           {up ? "Upload" : "Download"}
         </h2>

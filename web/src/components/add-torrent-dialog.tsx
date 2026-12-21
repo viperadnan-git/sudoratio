@@ -8,6 +8,7 @@ import { PresetPickerDialog } from "@/components/preset-picker-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -331,13 +332,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
         />
 
         <DialogFooter>
-          <Button
-            variant="ghost"
-            onClick={() => setOpen(false)}
-            disabled={busy}
-          >
-            Cancel
-          </Button>
+          <DialogCancel onClick={() => setOpen(false)} disabled={busy} />
           <Button disabled={items.length === 0 || busy} onClick={onSubmit}>
             {submitLabel}
           </Button>

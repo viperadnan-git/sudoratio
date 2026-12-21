@@ -74,7 +74,7 @@ export const PresetPolicyFields = withFieldGroup({
           {(policy) => <AggregateCeiling policy={policy} />}
         </group.Subscribe>
 
-        <Card bleed className="py-0 lg:col-span-2">
+        <Card className="py-0 lg:col-span-2">
           <CardRows className="mb-0 border-t-0">
             <group.AppField name="client_profile_id">
               {(field) => <field.ClientProfileField />}
@@ -164,7 +164,7 @@ export function Section({
   children: React.ReactNode;
 }) {
   return (
-    <Card bleed>
+    <Card>
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
@@ -249,7 +249,7 @@ function AggregateCeiling({ policy }: { policy: PresetPolicy }) {
             };
 
   return (
-    <Card bleed>
+    <Card>
       <CardHeader>
         <CardTitle>Plausibility</CardTitle>
         <CardDescription>
