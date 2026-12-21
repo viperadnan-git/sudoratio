@@ -651,13 +651,9 @@ client = "${client}"
 
 [[variant]]
 version = "x.y.z"
-headers_patch = [
-    { name = "User-Agent", value = "${client}/x.y.z" },
-]
-
-[variant.peer_id_generator.algorithm]
+headers_patch = [{ name = "User-Agent", value = "${client}/x.y.z" }]
 # Override only what changed in this version (e.g. version-encoded prefix).
-# pattern = "-..-[A-Za-z0-9]{12}"
+# peer_id_generator.algorithm.pattern = "-XX1000-[A-Za-z0-9]{12}"
 `;
 }
 
@@ -667,19 +663,14 @@ query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&d
 numwant = 200
 numwant_on_stop = 0
 
-[[request_headers]]
-name = "User-Agent"
-value = "my-client/1.0.0"
+request_headers = [{ name = "User-Agent", value = "my-client/1.0.0" }]
 
 [peer_id_generator]
+algorithm = { type = "regex", pattern = "-MC1000-[A-Za-z0-9]{12}" }
 refresh_on = "torrent_volatile"
 
-[peer_id_generator.algorithm]
-type = "regex"
-pattern = "-MC1000-[A-Za-z0-9]{12}"
-
 [url_encoder]
-encoding_exclusion_pattern = "[A-Za-z0-9_~\\\\(\\\\)\\\\!\\\\.\\\\*-]"
+encoding_exclusion_pattern = "[A-Za-z0-9_~()!.*-]"
 encoded_hex_case = "lower"
 
 [[variant]]
@@ -687,10 +678,6 @@ version = "1.0.0"
 
 [[variant]]
 version = "1.1.0"
-headers_patch = [
-    { name = "User-Agent", value = "my-client/1.1.0" },
-]
-
-[variant.peer_id_generator.algorithm]
-pattern = "-MC1100-[A-Za-z0-9]{12}"
+headers_patch = [{ name = "User-Agent", value = "my-client/1.1.0" }]
+peer_id_generator.algorithm.pattern = "-MC1100-[A-Za-z0-9]{12}"
 `;

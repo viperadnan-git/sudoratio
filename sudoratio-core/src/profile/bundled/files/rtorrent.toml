@@ -1,27 +1,22 @@
 client = "rtorrent"
-numwant_on_stop = 0
-numwant = 50
 query = "info_hash={infohash}&peer_id={peerid}&compact=1&key={key}&trackerid={trackerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}"
+numwant = 50
+numwant_on_stop = 0
 request_headers = [
     { name = "User-Agent", value = "rtorrent/0.9.6/0.13.6" },
     { name = "Accept", value = "*/*" },
     { name = "Accept-Encoding", value = "deflate, gzip" },
 ]
 
-[key_generator]
-key_case = "lower"
-refresh_on = "torrent_persistent"
-
-[key_generator.algorithm]
-length = 8
-type = "hash"
-
 [peer_id_generator]
+algorithm = { type = "regex" }
 should_url_encode = true
 refresh_on = "torrent_persistent"
 
-[peer_id_generator.algorithm]
-type = "regex"
+[key_generator]
+algorithm = { type = "hash", length = 8 }
+key_case = "lower"
+refresh_on = "torrent_persistent"
 
 [url_encoder]
 encoding_exclusion_pattern = "[A-Za-z0-9-]"
@@ -30,24 +25,14 @@ encoded_hex_case = "upper"
 [[variant]]
 version = "0.9.6_0.13.6"
 query = "info_hash={infohash}&peer_id={peerid}&key={key}&trackerid={trackerid}&compact=1&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}"
-
-[variant.peer_id_generator.algorithm]
-pattern = "-lt0D60-[\u0001-\u00ff]{12}"
+peer_id_generator.algorithm.pattern = "-lt0D60-[\u0001-\u00ff]{12}"
 
 [[variant]]
 version = "0.16.11"
-headers_patch = [
-    { name = "User-Agent", value = "rtorrent/0.16.11/0.16.11" },
-]
-
-[variant.peer_id_generator.algorithm]
-pattern = "-lt100B-[\u0001-\u00ff]{12}"
+headers_patch = [{ name = "User-Agent", value = "rtorrent/0.16.11/0.16.11" }]
+peer_id_generator.algorithm.pattern = "-lt100B-[\u0001-\u00ff]{12}"
 
 [[variant]]
 version = "0.16.30"
-headers_patch = [
-    { name = "User-Agent", value = "rtorrent/0.16.30" },
-]
-
-[variant.peer_id_generator.algorithm]
-pattern = "-lt101E-[\u0001-\u00ff]{12}"
+headers_patch = [{ name = "User-Agent", value = "rtorrent/0.16.30" }]
+peer_id_generator.algorithm.pattern = "-lt101E-[\u0001-\u00ff]{12}"
