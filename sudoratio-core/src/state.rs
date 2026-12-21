@@ -84,6 +84,9 @@ impl Engine {
     /// Drop all cached `peer_id` / `key` material; call when switching the active profile.
     pub(crate) fn clear_announce_identity_caches(&self) {
         self.identities.clear();
+        for e in self.torrents.iter() {
+            e.with_state(|s| s.tracker_key = None);
+        }
     }
 
     pub(crate) fn announce_peer_id(
@@ -105,12 +108,18 @@ impl Engine {
         event: AnnounceEvent,
     ) -> Option<String> {
         let spec = client.key.as_ref()?;
+        if spec.keep_on_restart {
+            if let Some(e) = self.torrents.get(&TorrentId(*info_hash)) {
+                let key = e.with_state(|s| {
+                    s.tracker_key
+                        .get_or_insert_with(|| generate_key(spec))
+                        .clone()
+                });
+                return Some(key);
+            }
+        }
         let keys = &self.identities.key;
         Some(keys.get(info_hash, event, spec.renew, || generate_key(spec)))
-    }
-
-    pub(crate) fn torrent_uploaded(&self, tid: TorrentId) -> u64 {
-        self.torrents.get(&tid).map(|e| e.uploaded()).unwrap_or(0)
     }
 
     /// Forward an announce trace to the embedder sink (optional) and persist to SQLite.
@@ -167,6 +176,7 @@ impl Engine {
                 last_min_interval_seconds: snap.last_min_interval_seconds,
                 last_successful_announce_unix_ms: snap.last_successful_announce_unix_ms,
                 consecutive_fails: snap.consecutive_fails,
+                tracker_key: snap.tracker_key,
             },
         }
     }

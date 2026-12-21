@@ -36,6 +36,7 @@ mod tests {
                 random,
                 case,
                 renew,
+                keep_on_restart: false,
             })
         };
         for _ in 0..200 {

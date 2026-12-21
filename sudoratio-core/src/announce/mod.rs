@@ -170,7 +170,7 @@ impl Engine {
             .clone();
         let client = spec.as_ref();
 
-        let (info_hash_bytes, tracker_idx, announce_base, tracker_id, downloaded, left) = {
+        let (info_hash_bytes, tracker_idx, announce_base, tracker_id, uploaded, downloaded, left) = {
             let ent = self
                 .torrents
                 .get(&torrent_id)
@@ -186,15 +186,13 @@ impl Engine {
                 return Err(SudoratioError::MissingAnnounceUrl);
             }
             let idx = ent.flat_tracker_index();
-            let dl = overrides.downloaded.unwrap_or_else(|| ent.downloaded());
+            let (session_up, session_down) = ent.session_totals();
+            let up = overrides.uploaded.unwrap_or(session_up);
+            let dl = overrides.downloaded.unwrap_or(session_down);
             let le = overrides.left.unwrap_or_else(|| ent.left());
             let tracker_id = ent.state.lock().tracker_ids.get(&base).cloned();
-            (ih, idx, base, tracker_id, dl, le)
+            (ih, idx, base, tracker_id, up, dl, le)
         };
-
-        let uploaded = overrides
-            .uploaded
-            .unwrap_or_else(|| self.torrent_uploaded(torrent_id));
 
         let bound = self
             .listening_port
@@ -313,14 +311,7 @@ impl Engine {
                         if let Some(leechers) = p.leechers {
                             s.last_leechers = Some(leechers);
                         }
-                        // Missing leechers counts as zero; matches `should_pause_no_leechers`.
-                        if p.leechers.unwrap_or(0) == 0 {
-                            if s.zero_leechers_since.is_none() {
-                                s.zero_leechers_since = Some(unix_millis_now());
-                            }
-                        } else {
-                            s.zero_leechers_since = None;
-                        }
+                        s.note_leechers(p.leechers);
                     });
                 }
                 let response = AnnounceResponseTrace {

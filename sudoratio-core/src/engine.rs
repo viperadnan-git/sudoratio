@@ -871,6 +871,7 @@ impl Engine {
             if let Some(ih) = r.value().info_hash_bytes {
                 self.identities.forget_info_hash(&ih);
             }
+            r.with_state(|s| s.tracker_key = None);
         }
     }
 
@@ -953,6 +954,8 @@ impl Engine {
                 zero_leechers_since: None,
                 leaving: false,
                 announced: false,
+                session_start: (0, 0),
+                tracker_key: None,
                 tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(true)),
@@ -1405,6 +1408,8 @@ impl Engine {
                 zero_leechers_since: None,
                 leaving: false,
                 announced: false,
+                session_start: (0, 0),
+                tracker_key: r.tracker_key,
                 tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(false)),
@@ -1896,7 +1901,12 @@ peer_id.prefix = "-qB5990-"
             .await;
         assert!(failed.is_empty());
         assert!(engine.pause_torrents(&[id]).await.is_empty());
-        until("stopped", || requests.lock().len() == 3).await;
+        until("stopped", || {
+            let mut requests = requests.lock();
+            requests.retain(|r| r.starts_with("GET /announce?"));
+            requests.len() == 3
+        })
+        .await;
         let requests = requests.lock().clone();
         requests
     }
@@ -1970,6 +1980,54 @@ peer_id.prefix = "-qB5990-"
             assert!(!sent[0].contains("trackerid"), "{}", sent[0]);
             assert!(sent[1].contains(wanted), "{}", sent[1]);
             assert!(sent[2].contains(wanted), "{}", sent[2]);
+        }
+    }
+
+    /// `name=value` of a raw request.
+    fn param<'a>(raw: &'a str, name: &str) -> &'a str {
+        let query = raw.split(['?', ' ']).nth(2).unwrap();
+        let value = query.split('&').find_map(|p| p.strip_prefix(name));
+        value.and_then(|v| v.strip_prefix('=')).unwrap()
+    }
+
+    /// As captured: after a pause every client starts again from zero with the same identity;
+    /// after a restart it has a new one, but rTorrent keeps its key.
+    #[tokio::test]
+    async fn sessions_start_from_zero_and_our_totals_do_not() {
+        for (profile, keeps_key) in [("transmission@4.1.5", false), ("rtorrent@0.16.30", true)] {
+            let dir = data_dir();
+            let engine = open(dir.path()).await;
+            pin(&engine, profile);
+            let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+            let announces = |n: usize| {
+                sent.lock().retain(|r| r.starts_with("GET /announce?"));
+                sent.lock().len() >= n
+            };
+            let id = add(&engine, 1, &url).await;
+            until("started", || announces(1)).await;
+            engine.torrents.get(&id).unwrap().store_uploaded(5_000);
+            assert!(engine.pause_torrents(&[id]).await.is_empty());
+            assert!(engine.resume_torrents(&[id]).await.is_empty());
+            until("started again", || announces(3)).await;
+            engine.shutdown().await;
+            until("stopped", || announces(4)).await;
+
+            let engine = open(dir.path()).await;
+            pin(&engine, profile);
+            engine.finish_restore(0).await;
+            until("started after a restart", || announces(5)).await;
+            let total = engine.export_torrent(id).unwrap().uploaded;
+            engine.shutdown().await;
+
+            let sent = sent.lock().clone();
+            let all = |name| sent.iter().map(|r| param(r, name)).collect::<Vec<_>>();
+            assert_eq!(all("uploaded")[..5], ["0", "5000", "0", "0", "0"]);
+            assert_eq!(total, Some(5_000), "{profile}");
+            let (ids, keys) = (all("peer_id"), all("key"));
+            assert!(ids[..4].iter().all(|id| *id == ids[0]), "{ids:?}");
+            assert_ne!(ids[4], ids[0]);
+            assert!(keys[..4].iter().all(|key| *key == keys[0]), "{keys:?}");
+            assert_eq!(keys[4] == keys[0], keeps_key, "{profile}");
         }
     }
 
@@ -2055,7 +2113,7 @@ peer_id.prefix = "-qB5990-"
             engine.export_torrent(id).unwrap().runtime.announce_count > 0
         })
         .await;
-        assert!(engine.torrent_uploaded(id) >= 5_000);
+        assert!(engine.export_torrent(id).unwrap().uploaded >= Some(5_000));
     }
 
     #[tokio::test]

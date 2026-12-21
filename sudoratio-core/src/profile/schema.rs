@@ -78,6 +78,8 @@ pub struct KeySpec {
     /// `None` keeps the case that `random` gives.
     pub case: Option<Case>,
     pub renew: Renew,
+    /// Otherwise a restart brings a new one, whatever `renew` says.
+    pub keep_on_restart: bool,
 }
 
 #[derive(Debug, Clone)]

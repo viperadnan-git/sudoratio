@@ -9,7 +9,7 @@ JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](.
 | `GET` | `/torrents` | List. Query: [below](#listing-torrents) |
 | `POST` | `/torrents` | Add. Multipart: `file`, optional `preset_id` and `download_before_seed` |
 | `GET` | `/torrents/{info_hash}` | Get one. `current_tracker` is where its next announce goes; it changes when one fails |
-| `PATCH` | `/torrents/{info_hash}` | Set `uploaded`, `downloaded` or `left`, in bytes |
+| `PATCH` | `/torrents/{info_hash}` | Set `uploaded`, `downloaded` or `left`, in bytes. These are our totals: the tracker is told the change only if the torrent is active, because each [session](protocol.md#announce-timing) starts from zero |
 | `GET` | `/torrents/{info_hash}/announces` | Announce history, newest first. Query: `limit` (max 200), and a `seq` from an earlier response as `before` (older) or `after` (newer) |
 | `POST` | `/torrents/pause` | Pause |
 | `POST` | `/torrents/resume` | Resume |

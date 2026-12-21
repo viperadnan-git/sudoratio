@@ -87,7 +87,8 @@ peer_id.prefix = "-MC1100-"
 | `peer_id.random` | The rest, up to 20 bytes: `alphanumeric`, `url_safe` (also `_~()!.*-`), `bytes` (any but zero) or `transmission_checksum` |
 | `key.random` | `hex8`, `hex8_trimmed` (no leading zeros), `hex_int31` (31-bit number in hex) or `alphanumeric8`. Leave out `key` if the query has no `{key}`. |
 | `key.case` | `upper` or `lower`. By default hex is lower case and `alphanumeric8` is mixed. |
-| `peer_id.renew`, `key.renew` | When a torrent gets a new one: `never`, `on_start` or `on_stop` |
+| `peer_id.renew`, `key.renew` | When a torrent gets a new one: `never`, `on_start` or `on_stop`. A server restart always brings a new one. |
+| `key.keep_on_restart` | `true` keeps the key across server restarts; needs `renew = "never"`. Default `false`. |
 | `url_encoding.unreserved` | Characters sent as they are, besides letters and digits |
 | `url_encoding.hex` | Case of the percent-encoding: `upper` or `lower` |
 

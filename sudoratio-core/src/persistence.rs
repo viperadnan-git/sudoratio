@@ -16,7 +16,7 @@ use crate::torrent::{
     StoredAnnounce, Torrent, TorrentId, TorrentRuntime, TorrentState, TrackersHttp,
 };
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS preset (
@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS torrent (
     reason TEXT,
     queue_position INTEGER NOT NULL,
     added_at INTEGER NOT NULL,
-    preset_id TEXT NOT NULL DEFAULT 'default'
+    preset_id TEXT NOT NULL DEFAULT 'default',
+    tracker_key TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS torrent_by_preset ON torrent(preset_id);
@@ -138,6 +139,9 @@ impl Persistence {
             .unwrap_or(0);
         if v > SCHEMA_VERSION {
             anyhow::bail!("session db user_version {v} is newer than supported {SCHEMA_VERSION}");
+        }
+        if v == 1 {
+            conn.execute_batch("ALTER TABLE torrent ADD COLUMN tracker_key TEXT")?;
         }
         if v < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -291,7 +295,7 @@ impl Persistence {
                trackers, announce_interval, min_announce_interval, last_announced_at,
                tier_index, intra_index, announce_count, last_announce_interval_seconds,
                last_successful_announce_unix_ms, consecutive_fails, reason, queue_position,
-               preset_id
+               preset_id, tracker_key
                FROM torrent ORDER BY queue_position ASC, added_at ASC"#,
         )?;
         let mut rows = stmt.query([])?;
@@ -354,6 +358,7 @@ impl Persistence {
                     last_min_interval_seconds: min_iv.unwrap_or(0) as u32,
                     last_successful_announce_unix_ms: row.get::<_, i64>(19)? as u64,
                     consecutive_fails: row.get::<_, i64>(20)? as u32,
+                    tracker_key: row.get(24)?,
                 },
             });
         }
@@ -383,9 +388,9 @@ fn upsert_one(tx: &rusqlite::Transaction<'_>, info_hash: &str, t: &Torrent) -> R
             trackers, announce_interval, min_announce_interval, last_announced_at,
             tier_index, intra_index, announce_count, last_announce_interval_seconds,
             last_successful_announce_unix_ms, consecutive_fails, reason,
-            queue_position, added_at, preset_id
+            queue_position, added_at, preset_id, tracker_key
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                  ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+                  ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
         ON CONFLICT(info_hash) DO UPDATE SET
             name=excluded.name, size=excluded.size,
             left_bytes=excluded.left_bytes,
@@ -402,7 +407,7 @@ fn upsert_one(tx: &rusqlite::Transaction<'_>, info_hash: &str, t: &Torrent) -> R
             last_successful_announce_unix_ms=excluded.last_successful_announce_unix_ms,
             consecutive_fails=excluded.consecutive_fails, reason=excluded.reason,
             queue_position=excluded.queue_position,
-            preset_id=excluded.preset_id"#,
+            preset_id=excluded.preset_id, tracker_key=excluded.tracker_key"#,
         params![
             info_hash,
             t.name,
@@ -429,6 +434,7 @@ fn upsert_one(tx: &rusqlite::Transaction<'_>, info_hash: &str, t: &Torrent) -> R
             t.queue_position as i64,
             added_at,
             t.preset_id,
+            t.runtime.tracker_key,
         ],
     )?;
     Ok(())
@@ -515,5 +521,28 @@ fn parse_event(s: &str) -> Result<AnnounceEvent> {
         "completed" => Ok(AnnounceEvent::Completed),
         "none" => Ok(AnnounceEvent::None),
         _ => anyhow::bail!("unknown announce event {s:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_1_database_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.sqlite3");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(SCHEMA_SQL).unwrap();
+        old.execute_batch("ALTER TABLE torrent DROP COLUMN tracker_key; PRAGMA user_version = 1;")
+            .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            assert!(Persistence::open(&path)
+                .unwrap()
+                .read_torrents()
+                .unwrap()
+                .is_empty());
+        }
     }
 }

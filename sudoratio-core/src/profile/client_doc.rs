@@ -55,6 +55,7 @@ pub struct KeySettings {
     pub random: Option<KeyRandom>,
     pub case: Option<Case>,
     pub renew: Option<Renew>,
+    pub keep_on_restart: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -139,6 +140,7 @@ impl VersionSettings {
             fill(&mut key.random, &from.random);
             fill(&mut key.case, &from.case);
             fill(&mut key.renew, &from.renew);
+            fill(&mut key.keep_on_restart, &from.keep_on_restart);
         }
         self.inherits.clone_from(&parent.inherits);
     }
@@ -233,9 +235,16 @@ impl ClientDoc {
                 random: k.random.ok_or_else(|| missing("key.random"))?,
                 case: k.case,
                 renew: k.renew.ok_or_else(|| missing("key.renew"))?,
+                keep_on_restart: k.keep_on_restart.unwrap_or(false),
             }),
             None => None,
         };
+        if key
+            .as_ref()
+            .is_some_and(|k| k.keep_on_restart && k.renew != Renew::Never)
+        {
+            return Err("`key.keep_on_restart` needs `key.renew = \"never\"`".into());
+        }
         let name = self.name.as_ref();
         let name = name.or_else(|| built_in.and_then(|b| b.name.as_ref()));
         let spec = ClientProfileSpec {
@@ -413,6 +422,11 @@ key.random = "hex_int31"
                 "must have 1 to 19 characters",
             ),
             ("-X20-", "-Ā-", "above \\u00ff"),
+            (
+                "renew = \"on_start\"",
+                "renew = \"on_start\", keep_on_restart = true",
+                "needs `key.renew = \"never\"`",
+            ),
             (
                 "[\"User-Agent: {user_agent}\"]",
                 "[\"Accept: */*\"]",

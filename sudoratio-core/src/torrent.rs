@@ -333,6 +333,8 @@ pub struct TorrentRuntime {
     pub last_min_interval_seconds: u32,
     pub last_successful_announce_unix_ms: u64,
     pub consecutive_fails: u32,
+    #[serde(default)]
+    pub tracker_key: Option<String>,
 }
 
 impl Default for TorrentRuntime {
@@ -346,6 +348,7 @@ impl Default for TorrentRuntime {
             last_min_interval_seconds: 0,
             last_successful_announce_unix_ms: 0,
             consecutive_fails: 0,
+            tracker_key: None,
         }
     }
 }
@@ -488,6 +491,11 @@ pub(crate) struct TorrentMutable {
     pub leaving: bool,
     /// Announced since it last got a slot, so the tracker is owed a `stopped`.
     pub announced: bool,
+    /// Uploaded and downloaded totals when it last got a slot. Trackers are told what came after
+    /// that, as real clients start from zero with every `started`.
+    pub session_start: (u64, u64),
+    /// The `key` of a client that keeps it across restarts.
+    pub tracker_key: Option<String>,
     /// `tracker id` per announce URL. Lost on restart, like a real client's session.
     pub tracker_ids: HashMap<String, Vec<u8>>,
 }
@@ -496,6 +504,15 @@ impl TorrentMutable {
     /// Queued and free to start.
     pub(crate) fn is_ready(&self) -> bool {
         self.state == TorrentState::Queued && !self.leaving
+    }
+
+    /// Missing leechers counts as zero.
+    pub(crate) fn note_leechers(&mut self, leechers: Option<u32>) {
+        if leechers.unwrap_or(0) > 0 {
+            self.zero_leechers_since = None;
+        } else if self.zero_leechers_since.is_none() {
+            self.zero_leechers_since = Some(crate::announce::unix_millis_now());
+        }
     }
 }
 
@@ -642,6 +659,15 @@ impl TorrentEntry {
         } else {
             0
         }
+    }
+
+    /// Uploaded and downloaded since it last got a slot: what the tracker is told.
+    pub(crate) fn session_totals(&self) -> (u64, u64) {
+        let (up, down) = self.state.lock().session_start;
+        (
+            self.uploaded().saturating_sub(up),
+            self.downloaded().saturating_sub(down),
+        )
     }
 
     pub(crate) fn left(&self) -> u64 {

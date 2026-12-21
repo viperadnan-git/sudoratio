@@ -74,10 +74,12 @@ fn promote_to_active(inner: &Engine, tid: TorrentId, delay: Duration) {
             TransferPhase::Downloading => TorrentState::Downloading,
             TransferPhase::Seeding => TorrentState::Seeding,
         };
+        let totals = (e.uploaded(), e.downloaded());
         e.with_state(|s| {
             // It may have left the queue since it was picked.
             let ready = s.is_ready();
             if ready {
+                s.session_start = totals;
                 s.state = active_state;
             }
             ready
