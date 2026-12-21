@@ -10,6 +10,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
+import { Spinner } from "@/components/ui/spinner";
 import { PresetSelectionProvider } from "@/lib/preset-context";
 import { routeTree } from "./routeTree.gen";
 import "./styles.css";
@@ -22,6 +23,14 @@ const router = createRouter({
   defaultPreload: "intent",
   defaultPreloadStaleTime: 0,
   scrollRestoration: true,
+  // A slow loader holds back only the page body, not the header around it.
+  defaultPendingComponent: () => (
+    <div className="grid min-h-[50dvh] place-items-center">
+      <Spinner className="size-6" />
+    </div>
+  ),
+  defaultPendingMs: 100,
+  defaultPendingMinMs: 200,
 });
 
 declare module "@tanstack/react-router" {
