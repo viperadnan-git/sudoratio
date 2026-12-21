@@ -1990,7 +1990,9 @@ peer_id.prefix = "-qB5990-"
         let file = dir.path().join("clients/deluge.toml");
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
-        assert!(engine.remove_user_client_doc("deluge").await.is_err());
+        let failed = engine.remove_user_client_doc("deluge").await;
+        let message = failed.unwrap_err().to_string();
+        assert!(message.starts_with("Could not delete "), "{message}");
         let last = engine.delete_client_version("deluge", "mine").await;
         assert!(last.is_err() && engine.has_client("deluge@mine"));
         let preset = engine.get_preset(crate::preset::DEFAULT_PRESET_ID).unwrap();
