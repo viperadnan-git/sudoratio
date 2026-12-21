@@ -22,6 +22,7 @@ pub(crate) fn parse_proxy(url: &str) -> Option<Proxy> {
 
 pub(crate) struct Route {
     pub http: Client,
+    pub proxied: bool,
     /// For the public IP lookup, which must show the address that trackers see.
     pub lookup: Client,
     pub public_ip: Mutex<TrackerReportedIpCache>,
@@ -35,6 +36,7 @@ impl Route {
         };
         Ok(Self {
             http: via(config.client_builder())?,
+            proxied: proxy.is_some(),
             lookup: via(Client::builder())?,
             public_ip: Default::default(),
         })

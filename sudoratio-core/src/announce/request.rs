@@ -3,14 +3,15 @@
 use std::time::{Duration, Instant};
 
 use reqwest::header::{HOST, LOCATION};
-use reqwest::Url;
+use reqwest::{StatusCode, Url};
 
+use super::route::Route;
 use crate::error::SudoratioError;
 
 /// Clients send `Host` first, so it is set here instead of by reqwest, which adds it last.
 /// Redirects are followed here too: reqwest would repeat the first `Host` to the next one.
 pub(crate) async fn send_announce_get(
-    http: &reqwest::Client,
+    route: &Route,
     full_url: &str,
     profile_headers: &[(String, String)],
     timeout: Duration,
@@ -23,7 +24,7 @@ pub(crate) async fn send_announce_get(
         .any(|(k, _)| k.eq_ignore_ascii_case("host"));
     let mut url = Url::parse(full_url).map_err(invalid)?;
     for _ in 0..=max_redirects {
-        let mut req = http.get(url.clone());
+        let mut req = route.http.get(url.clone());
         if !custom_host {
             req = req.header(HOST, host_header(&url));
         }
@@ -34,7 +35,20 @@ pub(crate) async fn send_announce_get(
             .timeout(deadline.saturating_duration_since(Instant::now()))
             .send()
             .await
-            .map_err(|e| request_error(&e))?;
+            .map_err(|e| match request_error(&e) {
+                SudoratioError::AnnounceHttp(cause) if route.proxied && e.is_connect() => {
+                    SudoratioError::AnnounceHttp(format!(
+                        "connection through the proxy failed: {cause}"
+                    ))
+                }
+                other => other,
+            })?;
+        // Only proxies answer with this. HTTPS trackers get a connection error instead.
+        if resp.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+            return Err(SudoratioError::AnnounceHttp(
+                "the proxy refused the username or password".into(),
+            ));
+        }
         let next = match resp.status().as_u16() {
             301 | 302 | 303 | 307 | 308 => resp.headers().get(LOCATION),
             _ => None,
@@ -70,17 +84,20 @@ pub(crate) fn request_error(e: &reqwest::Error) -> SudoratioError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::announce::route::parse_proxy;
 
-    fn client() -> reqwest::Client {
-        crate::config::HttpTrackerConfig::default()
-            .client_builder()
-            .build()
-            .unwrap()
+    fn route(proxy: Option<&str>) -> Route {
+        let proxy = proxy.map(|url| parse_proxy(url).unwrap());
+        Route::new(&Default::default(), proxy).unwrap()
     }
 
     async fn failure(url: &str) -> String {
+        failure_via(None, url).await
+    }
+
+    async fn failure_via(proxy: Option<&str>, url: &str) -> String {
         let timeout = Duration::from_millis(300);
-        send_announce_get(&client(), url, &[], timeout, 2)
+        send_announce_get(&route(proxy), url, &[], timeout, 2)
             .await
             .unwrap_err()
             .to_string()
@@ -97,6 +114,37 @@ mod tests {
             let message = failure(url).await;
             assert!(message.contains(cause), "{message}");
             assert!(!message.contains("passkey"), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn errors_name_the_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refusing = format!("http://a:secret@{}", proxy.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = proxy.accept().await.unwrap();
+            assert!(s.read(&mut [0; 2048]).await.unwrap() > 0);
+            let reply = b"HTTP/1.1 407 No\r\nContent-Length: 0\r\n\r\n";
+            s.write_all(reply).await.unwrap();
+        });
+        for (proxy, message) in [
+            (
+                refusing.as_str(),
+                "the proxy refused the username or password",
+            ),
+            (
+                "http://127.0.0.1:1",
+                "connection through the proxy failed: ",
+            ),
+            (
+                "socks5h://127.0.0.1:1",
+                "connection through the proxy failed: ",
+            ),
+        ] {
+            let got = failure_via(Some(proxy), "http://tracker.invalid/passkey").await;
+            assert!(got.contains(message), "{got}");
+            assert!(!got.contains("passkey") && !got.contains("secret"), "{got}");
         }
     }
 
@@ -151,7 +199,7 @@ mod tests {
         let second = redirecting_server(String::new());
         let first = redirecting_server(format!("http://{second}/b"));
         let timeout = Duration::from_secs(5);
-        let resp = send_announce_get(&client(), &format!("http://{first}/a"), &[], timeout, 2)
+        let resp = send_announce_get(&route(None), &format!("http://{first}/a"), &[], timeout, 2)
             .await
             .unwrap();
         assert_eq!(resp.text().await.unwrap(), second);

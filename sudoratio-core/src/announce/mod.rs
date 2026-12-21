@@ -247,7 +247,7 @@ impl Engine {
             cfg.http_tracker.request_timeout()
         };
         let redirects = cfg.http_tracker.redirect_limit();
-        let resp = match send_announce_get(&route.http, &url, &headers, timeout, redirects).await {
+        let resp = match send_announce_get(&route, &url, &headers, timeout, redirects).await {
             Ok(r) => r,
             Err(e) => {
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {

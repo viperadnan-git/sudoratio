@@ -229,14 +229,8 @@ impl Engine {
         let url = join_announce_url(url, &hashes.join("&"));
         let headers = build_request_headers(&spec);
         let redirects = self.config.load().http_tracker.redirect_limit();
-        let resp = send_announce_get(
-            &self.route(policy)?.http,
-            &url,
-            &headers,
-            TIMEOUT,
-            redirects,
-        )
-        .await?;
+        let resp =
+            send_announce_get(&*self.route(policy)?, &url, &headers, TIMEOUT, redirects).await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             return Err(SudoratioError::AnnounceHttp(format!("HTTP {status}")));
