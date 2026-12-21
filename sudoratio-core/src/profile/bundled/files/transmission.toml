@@ -1,6 +1,52 @@
 client = "transmission"
 name = "Transmission"
 
+[version."2.82_14160"]
+inherits = "2.94"
+user_agent = "Transmission/2.82"
+peer_id.prefix = "-TR2820-"
+
+[version."2.92_14714"]
+inherits = "2.94"
+user_agent = "Transmission/2.92"
+peer_id.prefix = "-TR2920-"
+
+[version."2.93"]
+inherits = "2.94"
+user_agent = "Transmission/2.93"
+peer_id.prefix = "-TR2930-"
+
+[version."2.94"]
+inherits = "3.00"
+user_agent = "Transmission/2.94"
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept: */*",
+    "Accept-Encoding: gzip;q=1.0, deflate, identity",
+]
+peer_id.prefix = "-TR2940-"
+
+[version."3.00"]
+inherits = "4.1.5"
+user_agent = "Transmission/3.00"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
+peer_id.prefix = "-TR3000-"
+peer_id.renew = "on_stop"
+key.random = "hex_int31"
+key.case = "lower"
+url_encoding.hex = "lower"
+
+[version."4.0.5"]
+inherits = "4.1.5"
+user_agent = "Transmission/4.0.5"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}"
+peer_id.prefix = "-TR4050-"
+
+[version."4.1.1"]
+inherits = "4.1.5"
+user_agent = "Transmission/4.1.1"
+peer_id.prefix = "-TR4110-"
+
 [version."4.1.5"]
 user_agent = "Transmission/4.1.5"
 query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv4={ip}&ipv6={ipv6}"
@@ -14,49 +60,3 @@ peer_id = { prefix = "-TR4150-", random = "transmission_checksum", renew = "neve
 key = { random = "hex8", case = "upper", renew = "never" }
 url_encoding = { unreserved = "-._~", hex = "upper" }
 scrape = true
-
-[version."4.1.1"]
-inherits = "4.1.5"
-user_agent = "Transmission/4.1.1"
-peer_id.prefix = "-TR4110-"
-
-[version."4.0.5"]
-inherits = "4.1.5"
-user_agent = "Transmission/4.0.5"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}"
-peer_id.prefix = "-TR4050-"
-
-[version."3.00"]
-inherits = "4.1.5"
-user_agent = "Transmission/3.00"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
-peer_id.prefix = "-TR3000-"
-peer_id.renew = "on_stop"
-key.random = "hex_int31"
-key.case = "lower"
-url_encoding.hex = "lower"
-
-[version."2.94"]
-inherits = "3.00"
-user_agent = "Transmission/2.94"
-headers = [
-    "User-Agent: {user_agent}",
-    "Accept: */*",
-    "Accept-Encoding: gzip;q=1.0, deflate, identity",
-]
-peer_id.prefix = "-TR2940-"
-
-[version."2.93"]
-inherits = "2.94"
-user_agent = "Transmission/2.93"
-peer_id.prefix = "-TR2930-"
-
-[version."2.92_14714"]
-inherits = "2.94"
-user_agent = "Transmission/2.92"
-peer_id.prefix = "-TR2920-"
-
-[version."2.82_14160"]
-inherits = "2.94"
-user_agent = "Transmission/2.82"
-peer_id.prefix = "-TR2820-"

@@ -210,7 +210,7 @@ Each entry holds the full request and response, including failures. Results are 
 
 ## Limitations
 
-Announces were compared with captures from Deluge 2.2.0, qBittorrent 5.2.3, Transmission 4.1.5 and rTorrent 0.16.30. Other profiles have not been checked against a running client.
+Announces were compared with captures from Deluge 2.2.0 with libtorrent 2.0.11 and 2.1.3, qBittorrent 5.2.3, Transmission 4.1.5, rTorrent 0.16.30 and 0.16.31, and BiglyBT 4.2.0.0. Other profiles have not been checked against a running client.
 
 Allow for these differences when you design an experiment or compare results with a real client.
 
@@ -219,6 +219,7 @@ Allow for these differences when you design an experiment or compare results wit
 | **Data transfer** | No pieces are exchanged, so no peer can confirm the reported totals. |
 | **Peer behaviour** | Connections stay silent after the handshake. |
 | **Handshake** | Only the peer ID comes from the profile. The reserved bits are the same for every client. |
+| **BiglyBT** | It asks for 60 peers when seeding and 100 when downloading; sudoratio always asks for 100. It also sends `Host` after `Accept-Encoding`, not first. |
 | **TLS** | The handshake is that of the system's TLS library, not the named client. |
 | **HTTP** | HTTP/1.1 only. The HTTP library adds `Accept`, which libtorrent clients do not send. The recorded history leaves out `Host` and this `Accept`. |
 | **Scrape** | A failed scrape does not switch to another tracker, and scrapes are never made smaller for a tracker that refuses long URLs. Transmission does both. |

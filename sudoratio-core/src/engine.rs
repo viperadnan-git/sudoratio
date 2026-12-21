@@ -1784,7 +1784,7 @@ peer_id.prefix = "-qB5990-"
 
         set_default(&engine, "qbittorrent@5.2.3", true).await;
         let new = add(&engine, 2, &url).await;
-        assert_eq!(client_of(&engine, old).as_deref(), Some("deluge@2.2.0"));
+        assert_eq!(client_of(&engine, old).as_deref(), Some(DEFAULT_CLIENT));
         assert_eq!(
             client_of(&engine, new).as_deref(),
             Some("qbittorrent@5.2.3")
@@ -2161,7 +2161,7 @@ peer_id.prefix = "-qB5990-"
         engine.delete_client_version("deluge", "3.1").await.unwrap();
         assert_eq!(mine(&engine), ["deluge@4"]);
         assert_eq!(pinned(), None);
-        assert_eq!(engine.default_client(), Some("deluge@2.2.0".into()));
+        assert_eq!(engine.default_client(), Some(DEFAULT_CLIENT.into()));
         let built_in = engine.delete_client_version("deluge", "2.2.0").await;
         assert!(built_in.is_err());
 
@@ -2379,13 +2379,14 @@ peer_id.prefix = "-qB5990-"
     }
 
     /// `(profile, info_hash, query after the peer ID, headers after Host)`, as captured from
-    /// the real clients, except that reqwest adds `Accept` for libtorrent ones. `KEY` and `key` are 8 hex digits in that case.
+    /// the real clients, except that reqwest adds `Accept` for libtorrent ones. `KEY` and `key` are 8 hex
+    /// digits in that case, `Key` 8 letters or digits.
     const CAPTURED: &[(&str, &str, &str, &str)] = &[
         (
-            "deluge@2.2.0",
+            "deluge@2.2.0_2.1.3",
             "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
-            "User-Agent: Deluge/2.2.0 libtorrent/2.0.11.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
+            "User-Agent: Deluge/2.2.0 libtorrent/2.1.3.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
         ),
         (
             "qbittorrent@5.2.3",
@@ -2401,10 +2402,16 @@ peer_id.prefix = "-qB5990-"
             "User-Agent: Transmission/4.1.5\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
         ),
         (
-            "rtorrent@0.16.30",
+            "rtorrent@0.16.31",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
             "&compact=1&key=key&port=51413&uploaded=0&downloaded=0&left=0{event}",
-            "User-Agent: rtorrent/0.16.30\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+            "User-Agent: rtorrent/0.16.31\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+        ),
+        (
+            "biglybt@4.2.0.0",
+            "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
+            "&supportcrypto=1&port=51413&azudp=51413&uploaded=0&downloaded=0&left=0&corrupt=0{event}&numwant=100&no_peer_id=1&compact=1&key=Key&azver=3",
+            "User-Agent: BiglyBT 4.2.0.0\r\nConnection: close\r\nAccept-Encoding: gzip\r\nAccept: text/html, image/gif, image/jpeg, */*; q=0.2\r\n",
         ),
     ];
 
@@ -2415,10 +2422,12 @@ peer_id.prefix = "-qB5990-"
             for (raw, event) in sent.iter().zip(["&event=started", "", "&event=stopped"]) {
                 let mut query = regex::escape(&query.replace("{event}", event))
                     .replace("key=KEY", "key=[0-9A-F]{8}")
-                    .replace("key=key", "key=[0-9a-f]{8}");
+                    .replace("key=key", "key=[0-9a-f]{8}")
+                    .replace("key=Key", "key=[0-9A-Za-z]{8}");
                 if event == "&event=stopped" {
                     query = query
                         .replace("numwant=200", "numwant=0")
+                        .replace("numwant=100", "numwant=0")
                         .replace("numwant=80", "numwant=0");
                 }
                 let line = format!(

@@ -6,7 +6,7 @@ use std::time::Duration;
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 60;
 const DEFAULT_MAX_REDIRECTS: usize = 10;
 /// Built in, so it is always there to fall back to.
-pub(crate) const DEFAULT_CLIENT: &str = "deluge@2.2.0";
+pub(crate) const DEFAULT_CLIENT: &str = "deluge@2.2.0_2.1.3";
 
 #[derive(Debug, Clone, Default)]
 pub struct HttpTrackerConfig {

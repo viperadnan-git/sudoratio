@@ -34,7 +34,7 @@ The library is [reqwest](https://docs.rs/reqwest/latest/reqwest/struct.ClientBui
 
 ### Default client
 
-`default_client` is `deluge@2.2.0` until you change it on the Clients page, under Settings, or with the [API](api.md#changing-clients). It has no flag; the choice is saved in `config.json`. Presets and torrents that choose their own client don't use it.
+`default_client` is `deluge@2.2.0_2.1.3` until you change it on the Clients page, under Settings, or with the [API](api.md#changing-clients). It has no flag; the choice is saved in `config.json`. Presets and torrents that choose their own client don't use it.
 
 ## Presets
 

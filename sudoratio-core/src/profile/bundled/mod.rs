@@ -31,6 +31,23 @@ mod tests {
     }
 
     #[test]
+    fn bundled_versions_are_oldest_first() {
+        for (client, toml) in BUNDLED_CLIENTS {
+            let versions: Vec<Vec<u64>> = toml
+                .lines()
+                .filter_map(|l| l.strip_prefix("[version.\""))
+                .map(|v| {
+                    v.split(|c: char| !c.is_ascii_digit())
+                        .filter_map(|n| n.parse().ok())
+                        .collect()
+                })
+                .collect();
+            assert!(!versions.is_empty(), "{client} has no versions");
+            assert!(versions.is_sorted(), "{client}: list versions oldest first");
+        }
+    }
+
+    #[test]
     fn bundled_client_names_are_unique() {
         let mut names: Vec<&str> = BUNDLED_CLIENTS.iter().map(|(n, _)| *n).collect();
         names.sort_unstable();

@@ -43,7 +43,7 @@ Put reference material in those files and link to it. Keep only commands and rul
 - Change torrent state only through `scheduler/slots.rs`.
 - Read preset profile pins through `Engine::usable_pin`. Announce with the client in the torrent's state, and call `Engine::switch_clients` after a change that can give torrents another one.
 - A SQLite schema change needs its own upgrade step. New `PresetPolicy` fields need `#[serde(default)]`.
-- To support a new client version, add a `[version."…"]` table that inherits from the closest one.
+- To support a new client version, add a `[version."…"]` table that inherits from the closest one. Bundled files list versions oldest first.
 - Never remove a bundled version, and don't change its behaviour except to correct it. Users' versions can inherit from it.
 - Client file settings stay strict: refuse unknown keys and values, and resolve every setting to a named type.
 - UI components: check shadcn first (`bunx shadcn@latest add <name>` in `web/`), then restyle the installed file in `web/src/components/ui`. Never hand-roll a component shadcn has. Change its `cn` import to `@/lib/utils` and remove the `cn` package it adds.
