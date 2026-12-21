@@ -433,6 +433,7 @@ pub struct HealthStatus {
 }
 // --- in-memory torrent state owned by the engine ----------------------------
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -485,6 +486,8 @@ pub(crate) struct TorrentMutable {
     /// Its `stopped` is not done yet. It must not start before that, or the tracker would see
     /// `started` first and drop it.
     pub leaving: bool,
+    /// `tracker id` per announce URL. Lost on restart, like a real client's session.
+    pub tracker_ids: HashMap<String, Vec<u8>>,
 }
 
 impl TorrentMutable {

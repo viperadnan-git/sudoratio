@@ -1,6 +1,6 @@
 //! Build the announce query string by substituting placeholders in the active profile's
 //! `query` template (`{infohash}`, `{peerid}`, `{port}`, `{uploaded}`, `{downloaded}`, `{left}`,
-//! `{numwant}`, `{event}`, `{key}`, `{ip}`, `{ipv6}`).
+//! `{numwant}`, `{event}`, `{key}`, `{trackerid}`, `{ip}`, `{ipv6}`).
 
 use std::net::IpAddr;
 use std::sync::OnceLock;
@@ -21,6 +21,8 @@ pub struct AnnounceQueryInput<'a> {
     pub info_hash: &'a [u8; 20],
     pub peer_id: &'a PeerId,
     pub tracker_key: Option<&'a str>,
+    /// What this tracker sent as `tracker id`, if anything.
+    pub tracker_id: Option<&'a [u8]>,
     pub params: AnnounceRequestParams,
     pub public_ip: Option<std::net::IpAddr>,
 }
@@ -40,6 +42,12 @@ fn re_ip_q() -> &'static Regex {
 fn re_event_q() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{event\}").expect("EVENT_Q_PTRN"))
+}
+
+/// Match `&*<word>={trackerid}`.
+fn re_tracker_id_q() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{trackerid\}").expect("TRACKER_ID_Q_PTRN"))
 }
 
 /// Bytes that can be sent as they are when a profile does not encode the peer id.
@@ -142,6 +150,14 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
         );
     }
 
+    q = match input.tracker_id {
+        Some(id) => q.replace(
+            "{trackerid}",
+            &url_encode_query_bytes(id, &exclusion, hex_upper),
+        ),
+        None => re_tracker_id_q().replace_all(&q, "").into_owned(),
+    };
+
     // Strip kv-pairs whose values weren't substituted (e.g. `event={event}` for None) leaves
     // adjacent `&&` runs and possibly a leading/trailing `&`. Re-collapse and trim.
     q = re_amp_dupes().replace_all(&q, "&").into_owned();
@@ -219,6 +235,7 @@ mod tests {
             info_hash: &[0u8; 20],
             peer_id: b"-UT1000-abcdefghijkl",
             tracker_key: None,
+            tracker_id: None,
             params: AnnounceRequestParams {
                 port,
                 uploaded: 0,

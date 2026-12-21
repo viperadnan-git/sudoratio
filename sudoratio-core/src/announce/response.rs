@@ -18,6 +18,7 @@ pub(crate) struct ParsedAnnounceOk {
     pub seeders: Option<u32>,
     pub leechers: Option<u32>,
     pub peers: Vec<SocketAddr>,
+    pub tracker_id: Option<Vec<u8>>,
     pub trace_body: JValue,
 }
 
@@ -154,6 +155,10 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
         .and_then(as_int)
         .map(|i| i.max(0) as u32);
     let peers = extract_peers(&map);
+    let tracker_id = match dict_get(&map, "tracker id") {
+        Some(BValue::Bytes(b)) if !b.is_empty() => Some(b.clone()),
+        _ => None,
+    };
 
     let trace_body = bencode_to_json(BValue::Dict(map));
 
@@ -163,6 +168,7 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
         seeders,
         leechers,
         peers,
+        tracker_id,
         trace_body,
     })
 }

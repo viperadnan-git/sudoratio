@@ -1,7 +1,7 @@
 client = "rtorrent"
 numwant_on_stop = 0
 numwant = 50
-query = "info_hash={infohash}&peer_id={peerid}&compact=1&key={key}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}"
+query = "info_hash={infohash}&peer_id={peerid}&compact=1&key={key}&trackerid={trackerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}"
 request_headers = [
     { name = "User-Agent", value = "rtorrent/0.9.6/0.13.6" },
     { name = "Accept", value = "*/*" },
@@ -29,7 +29,7 @@ encoded_hex_case = "upper"
 
 [[variant]]
 version = "0.9.6_0.13.6"
-query = "info_hash={infohash}&peer_id={peerid}&key={key}&compact=1&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}"
+query = "info_hash={infohash}&peer_id={peerid}&key={key}&trackerid={trackerid}&compact=1&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&event={event}"
 
 [variant.peer_id_generator.algorithm]
 pattern = "-lt0D60-[\u0001-\u00ff]{12}"

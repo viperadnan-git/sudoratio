@@ -837,6 +837,7 @@ impl Engine {
                 next_announce_unix_ms: 0,
                 zero_leechers_since: None,
                 leaving: false,
+                tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(true)),
             preset_id: parking_lot::RwLock::new(preset.id.clone()),
@@ -1288,6 +1289,7 @@ impl Engine {
                 next_announce_unix_ms: 0,
                 zero_leechers_since: None,
                 leaving: false,
+                tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(false)),
             preset_id: parking_lot::RwLock::new(preset.id.clone()),
@@ -1536,6 +1538,7 @@ mod tests {
                         info_hash: &[0; 20],
                         peer_id: &id,
                         tracker_key: None,
+                        tracker_id: None,
                         params: crate::torrent::AnnounceRequestParams {
                             port: 1,
                             uploaded: 0,
@@ -1707,6 +1710,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn tracker_id_is_returned_where_each_client_puts_it() {
+        for (profile, wanted) in [
+            ("deluge@2.2.0", "&redundant=0&trackerid=a%2fb HTTP"),
+            ("qbittorrent@5.2.3", "&redundant=0&trackerid=a%2fb HTTP"),
+            ("transmission@4.1.5", "&trackerid=a%2Fb&ipv4="),
+            ("rtorrent@0.16.30", "&trackerid=a%2Fb&port="),
+        ] {
+            let body = "d8:intervali1800e5:peers0:10:tracker id3:a/be";
+            let sent = announce_cycle(profile, body).await;
+            assert!(!sent[0].contains("trackerid"), "{}", sent[0]);
+            assert!(sent[1].contains(wanted), "{}", sent[1]);
+            assert!(sent[2].contains(wanted), "{}", sent[2]);
+        }
+    }
+
+    #[tokio::test]
+    async fn tracker_id_stays_with_its_tracker() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let (with_id, _) = recording_tracker("d8:intervali1800e5:peers0:10:tracker id3:abce");
+        let (other, seen) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let id = add(&engine, 1, &with_id).await;
+        until("started", || {
+            engine.export_torrent(id).unwrap().runtime.announce_count > 0
+        })
+        .await;
+        *engine.torrents.get(&id).unwrap().tiers.write() = vec![vec![other]];
+        let failed = engine
+            .announce_torrents(&[id], AnnounceEvent::None, Default::default())
+            .await;
+        assert!(failed.is_empty());
+        let seen = seen.lock();
+        assert!(!seen[0].contains("trackerid"), "{}", seen[0]);
     }
 
     #[tokio::test]

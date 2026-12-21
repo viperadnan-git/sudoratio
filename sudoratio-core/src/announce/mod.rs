@@ -170,7 +170,7 @@ impl Engine {
             .clone();
         let client = spec.as_ref();
 
-        let (info_hash_bytes, tracker_idx, announce_base, downloaded, left) = {
+        let (info_hash_bytes, tracker_idx, announce_base, tracker_id, downloaded, left) = {
             let ent = self
                 .torrents
                 .get(&torrent_id)
@@ -188,7 +188,8 @@ impl Engine {
             let idx = ent.flat_tracker_index();
             let dl = overrides.downloaded.unwrap_or_else(|| ent.downloaded());
             let le = overrides.left.unwrap_or_else(|| ent.left());
-            (ih, idx, base, dl, le)
+            let tracker_id = ent.state.lock().tracker_ids.get(&base).cloned();
+            (ih, idx, base, tracker_id, dl, le)
         };
 
         let uploaded = overrides
@@ -221,6 +222,7 @@ impl Engine {
             info_hash: &info_hash_bytes,
             peer_id: &peer_id,
             tracker_key: tracker_key.as_deref(),
+            tracker_id: tracker_id.as_deref(),
             params,
             public_ip,
         })?;
@@ -301,6 +303,10 @@ impl Engine {
                         s.last_successful_announce_unix_ms = unix_millis_now();
                         s.last_announce_interval_seconds = p.interval.max(1);
                         s.last_min_interval_seconds = p.min_interval.unwrap_or(0);
+                        // One left out later does not cancel it (BEP 3).
+                        if let Some(id) = p.tracker_id {
+                            s.tracker_ids.insert(announce_base.clone(), id);
+                        }
                         if let Some(seeders) = p.seeders {
                             s.last_seeders = Some(seeders);
                         }
