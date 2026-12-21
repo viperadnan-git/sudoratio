@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::error::SudoratioError;
 use crate::state::Engine;
 use crate::torrent::{
-    AnnounceEvent, AnnounceQueryOverrides, StopReason, TorrentId, TorrentState, TransferPhase,
+    AnnounceEvent, AnnounceQueryOverrides, TorrentId, TorrentState, TransferPhase,
 };
 
 /// How long a tracker gets to answer a `stopped`.
@@ -87,7 +87,7 @@ fn promote_to_active(inner: &Engine, tid: TorrentId, delay: Duration) {
         return;
     }
     let mut st = inner.seeding_state.lock();
-    st.delay.add_or_replace(tid, AnnounceEvent::Started, delay);
+    super::enqueue(inner, &mut st.delay, tid, AnnounceEvent::Started, delay);
     drop(st);
     inner.orchestrator_notify.notify_one();
 }
@@ -152,16 +152,14 @@ pub(crate) async fn request_slot_for_torrent(inner: &Engine, tid: TorrentId) {
 /// announce still in flight cannot schedule another one. One already stopped keeps its reason.
 /// Returns whether the caller owes the tracker an [`announce_stopped`].
 pub(crate) fn leave_swarm(inner: &Engine, tid: TorrentId, to: TorrentState) -> bool {
-    let (was_active, owes_stopped) = match inner.torrents.get(&tid) {
+    let was_active = match inner.torrents.get(&tid) {
         Some(e) => e.with_state(|s| {
             let was_active = s.state.is_active();
             if !s.state.is_stopped() {
                 s.state = to;
             }
-            // A tracker known to be unreachable gets no `stopped`.
-            let owes = was_active && to != TorrentState::Stopped(StopReason::TrackerFailed);
-            s.leaving |= owes;
-            (was_active, owes)
+            s.leaving |= was_active;
+            was_active
         }),
         None => return false,
     };
@@ -170,7 +168,7 @@ pub(crate) fn leave_swarm(inner: &Engine, tid: TorrentId, to: TorrentState) -> b
     if was_active {
         inner.bandwidth.unregister_torrent(tid);
     }
-    owes_stopped
+    was_active
 }
 
 /// Put a stopped torrent back in the queue; the caller refills slots.
@@ -180,6 +178,7 @@ pub(crate) fn requeue(inner: &Engine, tid: TorrentId) {
             if s.state.is_stopped() {
                 s.state = TorrentState::Queued;
                 s.zero_leechers_since = None;
+                s.consecutive_fails = 0;
             }
         });
     }
@@ -327,6 +326,19 @@ pub(crate) mod tests {
         assert!(engine.resume_torrents(&[id]).await.is_empty());
         assert_eq!(engine.stats().await.active_torrents, 1);
         engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resume_forgets_earlier_failures() {
+        let engine = engine_with_cap(1);
+        let id = engine.add_torrent_metainfo(meta("a", 1)).await.unwrap();
+        for _ in 0..5 {
+            engine.bump_consecutive_fails(id);
+        }
+        assert!(engine.export_torrent(id).unwrap().tracker_failing);
+        assert!(engine.pause_torrents(&[id]).await.is_empty());
+        assert!(engine.resume_torrents(&[id]).await.is_empty());
+        assert_eq!(engine.bump_consecutive_fails(id), 1);
     }
 
     #[tokio::test]

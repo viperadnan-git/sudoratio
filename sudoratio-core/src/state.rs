@@ -191,6 +191,9 @@ impl Engine {
                 .then_some(snap.last_min_interval_seconds),
             last_announced_at: (snap.last_successful_announce_unix_ms > 0)
                 .then_some(snap.last_successful_announce_unix_ms),
+            next_announce_at: (snap.state.is_active() && snap.next_announce_unix_ms > 0)
+                .then_some(snap.next_announce_unix_ms),
+            tracker_failing: e.tracker_failing(),
             queue_position: snap.queue_position,
             runtime: TorrentRuntime {
                 info_hash_bytes: e.info_hash_bytes,

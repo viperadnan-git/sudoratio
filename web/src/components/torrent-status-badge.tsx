@@ -55,6 +55,12 @@ export function describe(t: Torrent): {
   label: string;
   Icon: LucideIcon;
 } {
+  if (t.tracker_failing)
+    return {
+      tone: "destructive",
+      label: "Tracker failing",
+      Icon: TriangleAlert,
+    };
   switch (t.state) {
     case "downloading":
       return { tone: "signal", label: "Downloading", Icon: ArrowDown };
@@ -79,12 +85,6 @@ function stoppedDescription(t: Torrent) {
       return { tone: "warn", label: "No leechers", Icon: Pause } as const;
     case "tiny_swarm":
       return { tone: "warn", label: "Few seeders", Icon: Pause } as const;
-    case "tracker_failed":
-      return {
-        tone: "destructive",
-        label: "Tracker failed",
-        Icon: TriangleAlert,
-      } as const;
     default:
       return { tone: "secondary", label: "Paused", Icon: Pause } as const;
   }

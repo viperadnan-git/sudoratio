@@ -1017,7 +1017,7 @@ const PhoneItem = memo(function PhoneItem({
         </div>
       </div>
       <div className="mt-1 flex items-center gap-x-3 text-xs whitespace-nowrap tabular-nums">
-        {isActive(t) ? (
+        {isActive(t) && !t.tracker_failing ? (
           <>
             <span className="sr-only">{label}</span>
             {t.state === "downloading" && <Speed t={t} direction="down" />}

@@ -1,8 +1,7 @@
 // All types are defined in schemas.ts and inferred here, no new types should be added here.
 
 export type TorrentState = "downloading" | "seeding" | "queued" | "stopped";
-export type StopReason =
-  "user" | "upload_ratio" | "no_leechers" | "tiny_swarm" | "tracker_failed";
+export type StopReason = "user" | "upload_ratio" | "no_leechers" | "tiny_swarm";
 export type AnnounceEvent = "none" | "started" | "stopped" | "completed";
 
 export interface TrackersHttp {
@@ -76,6 +75,9 @@ export interface Torrent {
   announce_interval?: number | null;
   min_announce_interval?: number | null;
   last_announced_at?: number | null;
+  next_announce_at?: number | null;
+  /** Active, but every tracker keeps failing. It keeps retrying. */
+  tracker_failing: boolean;
   announces?: AnnounceTrace[] | null;
   queue_position: number;
 }

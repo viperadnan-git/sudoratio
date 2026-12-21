@@ -26,7 +26,7 @@ use crate::torrent::{
 };
 use crate::SudoratioError;
 
-fn unix_millis_now() -> u64 {
+pub(crate) fn unix_millis_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -368,18 +368,6 @@ impl Engine {
             return e.bump_consecutive_fails();
         }
         0
-    }
-
-    /// Seconds to wait before the next announce retry: `max(interval, min_interval, 1)` from last success.
-    pub(crate) fn last_interval_secs(&self, tid: TorrentId) -> u32 {
-        self.torrents
-            .get(&tid)
-            .map(|e| {
-                e.last_announce_interval_seconds()
-                    .max(e.last_min_interval_seconds())
-                    .max(1)
-            })
-            .unwrap_or(5)
     }
 
     pub(crate) fn has_reached_upload_ratio_limit(&self, tid: TorrentId) -> bool {

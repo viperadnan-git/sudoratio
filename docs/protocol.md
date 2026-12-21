@@ -38,7 +38,6 @@ Each [preset](configuration.md#presets) has a limited number of active slots. Th
 | `upload_ratio` | Uploaded total reached `upload_ratio_target` × torrent size | Yes |
 | `no_leechers` | No leechers for the grace period, if the rule is on | Yes |
 | `tiny_swarm` | Fewer seeders than `min_swarm_seeders_to_seed` | Yes |
-| `tracker_failed` | Five failed announces in a row | No |
 
 ## Announce requests
 
@@ -91,7 +90,7 @@ The next announce is scheduled after each successful one:
 delay = max(interval, min interval) + random(0 … max_announce_jitter) seconds
 ```
 
-**When an announce fails**, sudoratio switches to the next tracker, in [BEP 12](https://www.bittorrent.org/beps/bep_0012.html) tier order, and retries after the last known interval without jitter. A success resets the failure count and moves that tracker to the front of its tier. A `stopped` gets 10 seconds and is never retried; a torrent resumed meanwhile sends `started` only after it is done.
+**When an announce fails**, sudoratio switches to the next tracker, in [BEP 12](https://www.bittorrent.org/beps/bep_0012.html) tier order, and tries it at once. When every tracker has failed, it waits as long as libtorrent does: 17 seconds, then 55 seconds, 2 minutes, 3.5 minutes and so on, up to an hour. It never gives up, and the torrent keeps its slot. After 5 rounds without a success, `tracker_failing` is `true` and the UI lists it under "Needs attention". A success or a resume resets the count; a success also moves that tracker to the front of its tier. A `stopped` gets 10 seconds and is never retried; a torrent resumed meanwhile sends `started` only after it is done.
 
 **After a restart**, `started` announces are spread out at random so they are not all sent at once.
 

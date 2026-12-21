@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 use crate::state::Engine;
 use crate::torrent::{AnnounceEvent, AnnounceQueryOverrides, StopReason, TorrentId, TorrentState};
 
-const MAX_CONSECUTIVE_FAILS: u32 = 5;
-
 /// What a crash can lose. qBittorrent saves its resume data this often too.
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -83,8 +81,23 @@ async fn schedule_next(
     if !is_active(inner, torrent_id) || keep_queued {
         return;
     }
-    st.delay.add_or_replace(torrent_id, event, delay);
+    enqueue(inner, &mut st.delay, torrent_id, event, delay);
     inner.orchestrator_notify.notify_one();
+}
+
+/// Put an announce on the queue, and its due time on the torrent for the UI.
+fn enqueue(
+    inner: &Engine,
+    queue: &mut delay_queue::DelayQueue,
+    tid: TorrentId,
+    event: AnnounceEvent,
+    delay: Duration,
+) {
+    queue.add_or_replace(tid, event, delay);
+    let due = crate::announce::unix_millis_now() + delay.as_millis() as u64;
+    if let Some(e) = inner.torrents.get(&tid) {
+        e.with_state(|s| s.next_announce_unix_ms = due);
+    }
 }
 
 fn is_active(inner: &Engine, tid: TorrentId) -> bool {
@@ -114,7 +127,11 @@ async fn orchestrator_wait(inner: &Engine, next_deadline: Option<Instant>) {
 }
 
 pub(crate) async fn run_loop(inner: Arc<Engine>) {
-    let sem = Arc::new(tokio::sync::Semaphore::new(3));
+    let limit = match inner.config.load().max_concurrent_announces {
+        0 => tokio::sync::Semaphore::MAX_PERMITS,
+        n => n,
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(limit));
     let bw_ms = inner.config.load().bandwidth_tick_ms.max(1);
     let mut t_bw = tokio::time::interval(Duration::from_millis(bw_ms));
     t_bw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -183,16 +200,22 @@ pub(crate) fn pause_reason(inner: &Engine, tid: TorrentId) -> Option<StopReason>
     }
 }
 
-/// Tracker error path: bump fail count; pause as `TrackerFailed` when the
-/// limit is hit (slot is freed but the torrent stays in the engine, requiring
-/// user resume), otherwise reschedule the same event after the last interval.
-async fn handle_announce_error(inner: &Engine, tid: TorrentId, retry_event: AnnounceEvent) {
-    if inner.bump_consecutive_fails(tid) >= MAX_CONSECUTIVE_FAILS {
-        auto_pause(inner, tid, StopReason::TrackerFailed).await;
-        return;
+/// Retry timing of libtorrent: go through the other trackers at once, and when all have
+/// failed, wait 17s, 55s, 2m, 3.5m and so on, up to an hour.
+fn retry_delay(fails: u32, trackers: u32) -> Duration {
+    let trackers = trackers.max(1);
+    if !fails.is_multiple_of(trackers) {
+        return Duration::ZERO;
     }
-    let iv = Duration::from_secs(u64::from(inner.last_interval_secs(tid)));
-    schedule_next(inner, tid, retry_event, iv).await;
+    let round = u64::from(fails / trackers).min(100);
+    Duration::from_secs((5 + round * round * 25 / 2).min(3600))
+}
+
+/// Retry the same event, on the tracker the failure moved on to.
+async fn handle_announce_error(inner: &Engine, tid: TorrentId, retry_event: AnnounceEvent) {
+    let fails = inner.bump_consecutive_fails(tid);
+    let trackers = inner.torrents.get(&tid).map_or(1, |e| e.tracker_count());
+    schedule_next(inner, tid, retry_event, retry_delay(fails, trackers)).await;
 }
 
 async fn handle_queued_announce(inner: Arc<Engine>, tid: TorrentId, ev: AnnounceEvent) {
@@ -234,6 +257,17 @@ async fn handle_queued_announce(inner: Arc<Engine>, tid: TorrentId, ev: Announce
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_follow_libtorrent() {
+        let secs = |fails, trackers| retry_delay(fails, trackers).as_secs();
+        assert_eq!([1, 2, 3, 4, 5].map(|n| secs(n, 1)), [17, 55, 117, 205, 317]);
+        assert_eq!([1, 2, 3, 4, 5, 6].map(|n| secs(n, 3)), [0, 0, 17, 0, 0, 55]);
+        assert_eq!(
+            (secs(100, 1), secs(u32::MAX, 1), secs(1, 0)),
+            (3600, 3600, 17)
+        );
+    }
 
     #[tokio::test]
     async fn started_retry_replaces_a_regular_announce_only() {

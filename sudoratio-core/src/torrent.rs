@@ -93,7 +93,7 @@ pub struct SeedingStatus {
     /// Waiting for a free slot (FIFO).
     pub waiting_torrents: usize,
     pub tracked_metainfo_torrents: usize,
-    /// Stopped because their trackers kept failing; only a resume restarts them.
+    /// Active, but their trackers keep failing.
     pub attention_torrents: usize,
     /// Byte totals over every torrent, except `left`: active downloads only.
     pub uploaded: u64,
@@ -145,17 +145,17 @@ pub enum TorrentStatusFilter {
     Active,
     Queued,
     Stopped,
-    /// Stopped by a failing tracker.
+    /// Active, but its trackers keep failing.
     Attention,
 }
 
 impl TorrentStatusFilter {
-    pub(crate) fn matches(self, state: TorrentState) -> bool {
+    pub(crate) fn matches(self, state: TorrentState, tracker_failing: bool) -> bool {
         match self {
             Self::Active => state.is_active(),
             Self::Queued => state == TorrentState::Queued,
             Self::Stopped => state.is_stopped(),
-            Self::Attention => state == TorrentState::Stopped(StopReason::TrackerFailed),
+            Self::Attention => tracker_failing,
         }
     }
 }
@@ -175,6 +175,9 @@ pub enum TorrentSort {
     NextAnnounce,
 }
 
+/// Failures in a row, of every tracker, before a torrent needs attention.
+const FAILING_AFTER: u32 = 5;
+
 /// Internal BT-protocol phase. Drives `event=completed` and the `left=`
 /// query value; not part of the public state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -192,7 +195,6 @@ pub enum StopReason {
     UploadRatio,
     NoLeechers,
     TinySwarm,
-    TrackerFailed,
 }
 
 impl StopReason {
@@ -202,7 +204,6 @@ impl StopReason {
             Self::UploadRatio => "upload_ratio",
             Self::NoLeechers => "no_leechers",
             Self::TinySwarm => "tiny_swarm",
-            Self::TrackerFailed => "tracker_failed",
         }
     }
 }
@@ -389,6 +390,12 @@ pub struct Torrent {
     pub min_announce_interval: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_announced_at: Option<u64>,
+    /// When the next announce is due, in Unix ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_announce_at: Option<u64>,
+    /// Active, but every tracker has failed 5 times in a row. It keeps retrying.
+    #[serde(default)]
+    pub tracker_failing: bool,
     /// Lower runs first when promoting from `Queued`; stable across pause/resume.
     pub queue_position: u32,
     /// Owning preset id (`default` for the built-in).
@@ -471,6 +478,8 @@ pub(crate) struct TorrentMutable {
     pub announce_count: u64,
     pub last_seeders: Option<u32>,
     pub last_leechers: Option<u32>,
+    /// Unix-ms; `0` until one is scheduled.
+    pub next_announce_unix_ms: u64,
     /// Unix-ms when leechers first hit zero; `None` while leechers > 0.
     pub zero_leechers_since: Option<u64>,
     /// Its `stopped` is not done yet. It must not start before that, or the tracker would see
@@ -602,12 +611,14 @@ impl TorrentEntry {
         v
     }
 
-    pub(crate) fn last_announce_interval_seconds(&self) -> u32 {
-        self.state.lock().last_announce_interval_seconds
+    pub(crate) fn tracker_count(&self) -> u32 {
+        self.tiers.read().iter().map(|t| t.len() as u32).sum()
     }
 
-    pub(crate) fn last_min_interval_seconds(&self) -> u32 {
-        self.state.lock().last_min_interval_seconds
+    pub(crate) fn tracker_failing(&self) -> bool {
+        let trackers = self.tracker_count().max(1);
+        let s = self.state.lock();
+        s.state.is_active() && s.consecutive_fails / trackers >= FAILING_AFTER
     }
 
     /// Derived: `0` for from-storage seeders, `size - left` otherwise.

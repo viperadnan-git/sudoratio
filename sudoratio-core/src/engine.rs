@@ -834,6 +834,7 @@ impl Engine {
                 announce_count: 0,
                 last_seeders: None,
                 last_leechers: None,
+                next_announce_unix_ms: 0,
                 zero_leechers_since: None,
                 leaving: false,
             }),
@@ -1038,6 +1039,7 @@ impl Engine {
                 continue;
             }
             st.tracked_metainfo_torrents += 1;
+            st.attention_torrents += usize::from(e.tracker_failing());
             st.uploaded += e.uploaded();
             st.size += e.size;
             let up = self.bandwidth.upload_speed_for(*r.key());
@@ -1066,9 +1068,7 @@ impl Engine {
                     }
                 }
                 TorrentState::Queued => st.waiting_torrents += 1,
-                TorrentState::Stopped(reason) => {
-                    st.attention_torrents += usize::from(reason == StopReason::TrackerFailed);
-                }
+                TorrentState::Stopped(_) => {}
             }
             st.upload_speed += up;
             st.download_speed += down;
@@ -1107,7 +1107,8 @@ impl Engine {
                 q.preset_id
                     .as_ref()
                     .is_none_or(|id| *e.preset_id.read() == *id)
-                    && q.status.is_none_or(|s| s.matches(e.lifecycle()))
+                    && q.status
+                        .is_none_or(|s| s.matches(e.lifecycle(), e.tracker_failing()))
                     && (search.is_empty() || e.name.to_lowercase().contains(&search))
             })
             .map(|r| {
@@ -1147,9 +1148,8 @@ impl Engine {
             TorrentSort::Seeders => f64::from(e.snapshot().last_seeders.unwrap_or(0)),
             TorrentSort::NextAnnounce => {
                 let s = e.snapshot();
-                if s.state.is_active() && s.last_successful_announce_unix_ms > 0 {
-                    s.last_successful_announce_unix_ms as f64
-                        + f64::from(s.last_announce_interval_seconds) * 1000.0
+                if s.state.is_active() && s.next_announce_unix_ms > 0 {
+                    s.next_announce_unix_ms as f64
                 } else {
                     f64::INFINITY
                 }
@@ -1285,6 +1285,7 @@ impl Engine {
                 announce_count: r.announce_count,
                 last_seeders: b.seeders,
                 last_leechers: b.leechers,
+                next_announce_unix_ms: 0,
                 zero_leechers_since: None,
                 leaving: false,
             }),
@@ -1823,11 +1824,12 @@ mod tests {
             let e = engine.torrents.get(id).unwrap();
             e.store_uploaded(uploaded);
         }
-        engine
-            .torrents
-            .get(&ids[2])
-            .unwrap()
-            .set_lifecycle(TorrentState::Stopped(StopReason::TrackerFailed));
+        let failing = engine.torrents.get(&ids[2]).unwrap();
+        failing.set_lifecycle(TorrentState::Seeding);
+        for _ in 0..5 {
+            failing.bump_consecutive_fails();
+        }
+        drop(failing);
 
         let stats = engine.stats().await;
         assert_eq!((stats.uploaded, stats.size), (60, 3 << 40));

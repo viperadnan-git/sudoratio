@@ -34,7 +34,7 @@ One loop, `scheduler::run_loop`, drives the engine. It sends announces as they f
 
 1. Due entries leave the delay queue and go to `exec_tracker_announce`.
 2. On success, the torrent is checked against the automatic stop rules and scheduled again.
-3. On failure, the same event is retried. The torrent stops after 5 failures in a row.
+3. On failure, the same event is retried, with [growing delays](protocol.md#announce-timing).
 
 `scheduler/slots.rs` owns starting, stopping and queueing. [Protocol behaviour](protocol.md) describes the rules the engine follows.
 

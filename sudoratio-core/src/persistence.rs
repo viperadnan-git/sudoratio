@@ -305,11 +305,15 @@ impl Persistence {
                 serde_json::from_str(&trackers_json).context("trackers json")?;
             let download_before_seed = row.get::<_, i64>(10)? != 0;
             let left = row.get::<_, i64>(3)? as u64;
-            let reason = row
-                .get::<_, Option<String>>(21)?
-                .as_deref()
-                .map(parse_stop_reason);
-            let state = parse_state(&row.get::<_, String>(9)?, reason)?;
+            let reason: Option<String> = row.get(21)?;
+            // Before 0.2.0 a failing tracker stopped its torrents; now they keep retrying.
+            let retry = reason.as_deref() == Some("tracker_failed");
+            let reason = reason.as_deref().filter(|_| !retry).map(parse_stop_reason);
+            let state = if retry {
+                TorrentState::Queued
+            } else {
+                parse_state(&row.get::<_, String>(9)?, reason)?
+            };
             let min_iv: Option<i64> = row.get(13)?;
             let info_hash_bytes = Some(id.0);
             let preset_id: String = row.get(23)?;
@@ -338,6 +342,8 @@ impl Persistence {
                 announce_interval: row.get::<_, Option<i64>>(12)?.map(|v| v as u32),
                 min_announce_interval: min_iv.map(|v| v as u32),
                 last_announced_at: row.get::<_, Option<i64>>(14)?.map(|v| v as u64),
+                next_announce_at: None,
+                tracker_failing: false,
                 queue_position: row.get::<_, i64>(22)? as u32,
                 runtime: TorrentRuntime {
                     info_hash_bytes,
@@ -489,7 +495,6 @@ fn parse_stop_reason(s: &str) -> StopReason {
         "upload_ratio" => StopReason::UploadRatio,
         "no_leechers" => StopReason::NoLeechers,
         "tiny_swarm" => StopReason::TinySwarm,
-        "tracker_failed" => StopReason::TrackerFailed,
         _ => StopReason::User,
     }
 }

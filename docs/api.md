@@ -22,7 +22,7 @@ JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](.
 | Query | Value |
 | --- | --- |
 | `preset_id` | Only this preset |
-| `status` | `active`, `queued`, `stopped`, or `attention` (stopped by a failing tracker) |
+| `status` | `active`, `queued`, `stopped`, or `attention` (active, but its trackers keep failing) |
 | `search` | Part of the name, in any case |
 | `sort` | `queue` (default), `name`, `state`, `size`, `ratio`, `upload_speed`, `download_speed`, `seeders` or `next_announce` |
 | `desc` | `true` to reverse |

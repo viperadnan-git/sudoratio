@@ -2,18 +2,11 @@ import { Clock } from "lucide-react";
 
 import { Progress } from "@/components/ui/progress";
 import { useNow } from "@/hooks/use-now";
-import { fmtDuration, isActive } from "@/lib/format";
+import { fmtDuration } from "@/lib/format";
 import type { Torrent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SOON_MS = 60_000;
-
-/** When the next announce is due in Unix ms, or Infinity if none is scheduled. */
-function nextAnnounceMs(t: Torrent): number {
-  if (!isActive(t)) return Infinity;
-  if (!t.last_announced_at || !t.announce_interval) return Infinity;
-  return t.last_announced_at + t.announce_interval * 1000;
-}
 
 /** Countdown that turns into a solid pill in the last minute. `bar` adds the share of the interval gone. */
 export function NextAnnounce({
@@ -25,8 +18,8 @@ export function NextAnnounce({
   bar?: boolean;
   className?: string;
 }) {
-  const due = nextAnnounceMs(t);
-  if (!Number.isFinite(due)) {
+  const due = t.next_announce_at;
+  if (!due) {
     return bar ? <span className="text-muted-foreground">—</span> : null;
   }
   return (
