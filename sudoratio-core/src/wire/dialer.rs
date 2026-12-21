@@ -63,10 +63,9 @@ pub fn spawn_dials(engine: Arc<Engine>, info_hash: [u8; 20], peers: Vec<SocketAd
 
 /// Tries an encrypted handshake first, as libtorrent does, then a plaintext one.
 async fn dial_one(engine: &Arc<Engine>, addr: SocketAddr, info_hash: [u8; 20]) -> io::Result<()> {
-    let our_peer_id = engine
-        .handshake_peer_id(&info_hash)
+    let ours = engine
+        .handshake(&info_hash)
         .ok_or_else(|| io::Error::other("no active profile"))?;
-    let ours = Handshake::new(info_hash, our_peer_id);
 
     let stream = connect(addr).await?;
     let conn = match exchange(stream, &ours, true).await {
@@ -112,12 +111,13 @@ async fn exchange(
 mod tests {
     use tokio::net::TcpListener;
 
+    use super::super::handshake::DEFAULT_RESERVED;
     use super::*;
 
     const HASH: [u8; 20] = [7; 20];
 
     fn handshake(id: u8) -> Handshake {
-        Handshake::new(HASH, [id; 20])
+        Handshake::new(DEFAULT_RESERVED, HASH, [id; 20])
     }
 
     async fn dial(listener: &TcpListener, encrypt: bool) -> io::Result<Conn<TcpStream>> {
@@ -160,10 +160,12 @@ mod tests {
             let mut buf = [0; HANDSHAKE_LEN];
             conn.read_exact(&mut buf).await.unwrap();
             conn.write_all(&handshake(2).encode()).await.unwrap();
-            Handshake::decode(&buf).unwrap().info_hash
+            Handshake::decode(&buf).unwrap()
         };
         let (dialled, seen) = tokio::join!(dial_one(&engine, addr, HASH), peer);
         dialled.unwrap();
-        assert_eq!(seen, HASH);
+        assert_eq!(seen.info_hash, HASH);
+        // From the default client's profile.
+        assert_eq!(seen.reserved, [0, 0, 0, 0, 0, 0x10, 0, 5]);
     }
 }

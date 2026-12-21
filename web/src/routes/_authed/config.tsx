@@ -661,7 +661,7 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
         </Button>
       </div>
       <div className="grid items-start gap-4 xl:grid-cols-2">
-        <Card bleed className="py-0 xl:col-span-2">
+        <Card className="py-0 xl:col-span-2">
           <CardRows className="mb-0 border-t-0">
             <form.AppField name="default_client">
               {(field) => (

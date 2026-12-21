@@ -1,9 +1,9 @@
 //! Build the per-announce HTTP headers from the active profile, resolving `{java}`, `{os}` and
-//! `{locale}` placeholders against the process environment.
+//! `{locale}` placeholders against the process environment. `{host}` is filled in per request.
 
 use crate::profile::ClientProfileSpec;
 
-pub(crate) const HEADER_PLACEHOLDERS: [&str; 3] = ["{java}", "{os}", "{locale}"];
+pub(crate) const HEADER_PLACEHOLDERS: [&str; 4] = ["{java}", "{os}", "{locale}", "{host}"];
 
 /// POSIX locale (`en_US.UTF-8`) to language tag (`en-US`).
 fn language_tag(lang: &str) -> String {

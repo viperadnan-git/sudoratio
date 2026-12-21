@@ -4,6 +4,7 @@ import { DiffList, type DiffListItem } from "@/components/diff-list";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -57,14 +58,10 @@ export function SaveConfirmDialog({
         {extra}
 
         <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
+          <DialogCancel
             onClick={() => onOpenChange(false)}
             disabled={pending}
-          >
-            Cancel
-          </Button>
+          />
           <Button
             type="button"
             onClick={onConfirm}

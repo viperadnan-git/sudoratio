@@ -13,3 +13,11 @@ headers = [
 peer_id = { prefix = "-BT7a3S-\u008d\u00ad", random = "bytes", renew = "never" }
 key = { random = "hex8", case = "upper", renew = "on_start" }
 url_encoding = { unreserved = "-", hex = "lower" }
+
+[version."7.11.0_47391"]
+inherits = "7.10.3_44429"
+user_agent = "BitTorrent/7110(258062623)(47391)"
+peer_id = { prefix = "-BT7b0S-\u001f\u00b9", shared = true }
+key = { renew = "never", shared = true }
+scrape = "on_load"
+handshake_reserved = "0000000000100005"

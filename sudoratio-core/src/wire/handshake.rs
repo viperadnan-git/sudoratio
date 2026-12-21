@@ -1,11 +1,12 @@
 //! BEP-3 handshake: `[19][BitTorrent protocol][reserved:8][info_hash:20][peer_id:20]`.
-//! Reserved byte 5 LSB `0x10` = BEP-10 extended messaging; mainstream clients set it.
 
 use std::io;
 
 pub const PROTOCOL: &[u8; 19] = b"BitTorrent protocol";
 pub const PROTOCOL_LEN: u8 = 19;
 pub const HANDSHAKE_LEN: usize = 68;
+/// Only BEP 10 extended messaging, which mainstream clients set.
+pub const DEFAULT_RESERVED: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0];
 
 #[derive(Debug, Clone)]
 pub struct Handshake {
@@ -15,9 +16,7 @@ pub struct Handshake {
 }
 
 impl Handshake {
-    pub fn new(info_hash: [u8; 20], peer_id: [u8; 20]) -> Self {
-        let mut reserved = [0u8; 8];
-        reserved[5] = 0x10;
+    pub fn new(reserved: [u8; 8], info_hash: [u8; 20], peer_id: [u8; 20]) -> Self {
         Self {
             reserved,
             info_hash,
@@ -62,7 +61,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let h = Handshake::new([1u8; 20], [2u8; 20]);
+        let h = Handshake::new(DEFAULT_RESERVED, [1u8; 20], [2u8; 20]);
         let encoded = h.encode();
         assert_eq!(encoded.len(), HANDSHAKE_LEN);
         assert_eq!(encoded[0], 19);
@@ -74,18 +73,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_garbage() {
-        let mut buf = [0u8; HANDSHAKE_LEN];
-        buf[0] = 19;
-        buf[1..20].copy_from_slice(b"NotBitTorrent      ");
-        assert!(Handshake::decode(&buf).is_err());
-    }
-
-    #[test]
-    fn rejects_wrong_pstr_len() {
-        let mut buf = [0u8; HANDSHAKE_LEN];
-        buf[0] = 18;
-        buf[1..20].copy_from_slice(PROTOCOL);
-        assert!(Handshake::decode(&buf).is_err());
+    fn other_protocols_are_refused() {
+        for (len, name) in [(19, b"NotBitTorrent      "), (18, PROTOCOL)] {
+            let mut buf = [0u8; HANDSHAKE_LEN];
+            buf[0] = len;
+            buf[1..20].copy_from_slice(name);
+            assert!(Handshake::decode(&buf).is_err());
+        }
     }
 }

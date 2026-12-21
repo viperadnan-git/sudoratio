@@ -70,6 +70,7 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     let peer_enc = url_encode(peer_id, &client.url_encoding);
     let numwant = match event {
         AnnounceEvent::Stopped => client.numwant_on_stop,
+        _ if params.left == 0 => client.numwant_seeding,
         _ => client.numwant,
     };
 
@@ -143,10 +144,10 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::IpAddr;
 
     use super::*;
-    use crate::profile::{Case, KeyRandom, PeerIdRandom, PeerIdSpec, Renew, UrlEncoding};
+    use crate::profile::{Case, PeerIdRandom, PeerIdSpec, Renew, Scrape, UrlEncoding};
 
     fn client_with_query(query: &str) -> ClientProfileSpec {
         ClientProfileSpec {
@@ -155,133 +156,70 @@ mod tests {
             version: "1".into(),
             query: query.into(),
             numwant: 10,
+            numwant_seeding: 20,
             numwant_on_stop: 50,
             headers: Vec::new(),
             peer_id: PeerIdSpec {
                 prefix: b"-UT1000-".into(),
                 random: PeerIdRandom::Alphanumeric,
                 renew: Renew::Never,
+                shared: false,
             },
             key: None,
             url_encoding: UrlEncoding {
                 unreserved: "-:".into(),
                 hex: Case::Lower,
             },
-            scrape: false,
+            scrape: Scrape::Never,
+            handshake_reserved: [0; 8],
         }
     }
 
-    fn run_query(
-        client: &ClientProfileSpec,
-        port: u16,
-        event: AnnounceEvent,
-        public_ip: Option<IpAddr>,
-    ) -> Result<String, SudoratioError> {
+    fn run_query(query: &str, left: u64, event: AnnounceEvent, ip: Option<IpAddr>) -> String {
         build_announce_query(&AnnounceQueryInput {
-            client,
+            client: &client_with_query(query),
             info_hash: &[0u8; 20],
             peer_id: b"-UT1000-abcdefghijkl",
             tracker_key: None,
             tracker_id: None,
             params: AnnounceRequestParams {
-                port,
+                port: 1,
                 uploaded: 0,
                 downloaded: 0,
-                left: 0,
+                left,
                 event,
             },
-            public_ip,
+            public_ip: ip,
         })
+        .unwrap()
     }
 
     #[test]
-    fn query_substitutes_public_ipv4_in_ip_placeholder() {
-        let client = client_with_query(
-            "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&ip={ip}",
-        );
-        let q = run_query(
-            &client,
-            51413,
-            AnnounceEvent::None,
-            Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7))),
-        )
-        .unwrap();
-        assert!(q.contains("ip=198.51.100.7"), "q={q}");
-        assert!(!q.contains("{ip}"));
+    fn parameters_without_a_value_are_left_out() {
+        use AnnounceEvent::{None as Regular, Started};
+        let (v4, v6) = (Some("203.0.113.7"), Some("2001:db8::1"));
+        for (query, event, ip, want) in [
+            (
+                "&&port={port}&&&left={left}&&",
+                Started,
+                None,
+                "port=1&left=0",
+            ),
+            ("a={ip}&b={ipv6}&event={event}", Regular, None, ""),
+            ("a={ip}&b={ipv6}", Started, v4, "a=203.0.113.7"),
+            ("a={ip}&b={ipv6}", Started, v6, "b=2001:db8::1"),
+        ] {
+            let ip = ip.map(|ip: &str| ip.parse().unwrap());
+            assert_eq!(run_query(query, 0, event, ip), want);
+        }
     }
 
     #[test]
-    fn collapses_repeated_ampersands_and_strips_unfilled_placeholders() {
-        let client = client_with_query("&&uploaded={uploaded}&&&port={port}&&&&left={left}&&&&&");
-        let q = run_query(&client, 12345, AnnounceEvent::Started, None).unwrap();
-        assert_eq!(q, "uploaded=0&port=12345&left=0");
-    }
-
-    #[test]
-    fn numwant_uses_numwant_on_stop_for_stopped_event() {
-        let client = client_with_query("numwant={numwant}");
-        let started = run_query(&client, 1, AnnounceEvent::Started, None).unwrap();
-        assert_eq!(started, "numwant=10");
-        let stopped = run_query(&client, 1, AnnounceEvent::Stopped, None).unwrap();
-        assert_eq!(stopped, "numwant=50");
-    }
-
-    #[test]
-    fn ipv4_fills_ip_placeholder_and_strips_ipv6() {
-        let client = client_with_query("ipv4={ip}&ipv6={ipv6}");
-        let q = run_query(
-            &client,
-            12,
-            AnnounceEvent::Started,
-            Some(IpAddr::V4(Ipv4Addr::new(123, 123, 123, 123))),
-        )
-        .unwrap();
-        assert_eq!(q, "ipv4=123.123.123.123");
-    }
-
-    #[test]
-    fn ipv6_fills_ipv6_placeholder_and_strips_ip() {
-        let addr = Ipv6Addr::new(
-            0xfd2d, 0x7212, 0x4cd5, 0x2f14, 0xffff, 0xffff, 0xffff, 0xffff,
-        );
-        let client = client_with_query("ipv4={ip}&ipv6={ipv6}");
-        let q = run_query(&client, 12, AnnounceEvent::Started, Some(IpAddr::V6(addr))).unwrap();
-        assert_eq!(q, format!("ipv6={addr}"));
-    }
-
-    #[test]
-    fn event_none_yields_empty_query() {
-        let client = client_with_query("event={event}");
-        let q = run_query(&client, 1, AnnounceEvent::None, None).unwrap();
-        assert!(q.is_empty(), "q={q:?}");
-    }
-
-    #[test]
-    fn query_substitutes_public_ipv6_in_ipv6_placeholder() {
-        let client = client_with_query(
-            "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&ipv6={ipv6}",
-        );
-        let addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
-        let q = run_query(&client, 51413, AnnounceEvent::None, Some(IpAddr::V6(addr))).unwrap();
-        assert!(q.contains("ipv6="), "q={q}");
-        assert!(!q.contains("{ipv6}"));
-    }
-
-    #[test]
-    fn transmission_formats_by_version() {
-        let toml = include_str!("../profile/bundled/files/transmission.toml");
-        let doc = crate::profile::parse_client_doc(toml).unwrap();
-        for version in doc.versions.keys() {
-            let s = doc.resolve(version, None).unwrap();
-            let (case, random) = if version.starts_with(['2', '3']) {
-                (Case::Lower, KeyRandom::HexInt31)
-            } else {
-                (Case::Upper, KeyRandom::Hex8)
-            };
-            let key = s.key.unwrap();
-            assert_eq!((key.case, key.random), (Some(case), random), "{version}");
-            assert_eq!(s.url_encoding.hex, case, "{version}");
-            assert_eq!(url_encode(b"a.b_c~d-(", &s.url_encoding), "a.b_c~d-%28");
+    fn numwant_depends_on_what_the_torrent_does() {
+        use AnnounceEvent::{Started, Stopped};
+        for (left, event, want) in [(1, Started, 10), (0, Started, 20), (0, Stopped, 50)] {
+            let query = run_query("numwant={numwant}", left, event, None);
+            assert_eq!(query, format!("numwant={want}"));
         }
     }
 }

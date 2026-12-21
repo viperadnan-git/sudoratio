@@ -248,9 +248,9 @@ pub(crate) fn move_torrent_to_preset(
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::config::EngineConfig;
-    use crate::preset::{PresetPolicy, PresetPolicyUpdate, DEFAULT_PRESET_ID};
+    use crate::preset::{PresetPolicyUpdate, DEFAULT_PRESET_ID};
     use crate::state::Engine;
-    use crate::torrent::{MetainfoTorrent, TorrentQuery, TorrentState};
+    use crate::torrent::{MetainfoTorrent, TorrentState};
 
     fn engine_with_cap(cap: usize) -> std::sync::Arc<Engine> {
         let e = Engine::new_in_memory(EngineConfig::default());
@@ -280,24 +280,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn cap_one_keeps_extras_in_wait_queue() {
-        let engine = engine_with_cap(1);
-        let _ = engine.add_torrent_metainfo(meta("a", 1)).await;
-        let _ = engine.add_torrent_metainfo(meta("b", 2)).await;
-        let _ = engine.add_torrent_metainfo(meta("c", 3)).await;
-        let stats = engine.stats().await;
-        assert_eq!(stats.active_torrents, 1);
-        assert_eq!(stats.waiting_torrents, 2);
-        engine.shutdown().await;
-    }
-
-    #[tokio::test]
     async fn growing_cap_promotes_waiting_torrents() {
         let engine = engine_with_cap(1);
         for i in 1..=4 {
             let _ = engine.add_torrent_metainfo(meta(&format!("t{i}"), i)).await;
         }
-        assert_eq!(engine.stats().await.waiting_torrents, 3);
+        let stats = engine.stats().await;
+        assert_eq!((stats.active_torrents, stats.waiting_torrents), (1, 3));
         engine
             .update_preset_policy(
                 DEFAULT_PRESET_ID,
@@ -316,20 +305,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn paused_torrent_is_ineligible() {
-        let engine = engine_with_cap(2);
-        let id = engine.add_torrent_metainfo(meta("p", 7)).await.unwrap();
-        assert!(engine.pause_torrents(&[id]).await.is_empty());
-        let stats = engine.stats().await;
-        assert_eq!(stats.active_torrents, 0);
-        assert_eq!(stats.waiting_torrents, 0);
-        assert!(engine.resume_torrents(&[id]).await.is_empty());
-        assert_eq!(engine.stats().await.active_torrents, 1);
-        engine.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn resume_forgets_earlier_failures() {
+    async fn paused_torrent_leaves_its_slot_and_resumes_afresh() {
         let engine = engine_with_cap(1);
         let id = engine.add_torrent_metainfo(meta("a", 1)).await.unwrap();
         for _ in 0..5 {
@@ -337,7 +313,10 @@ pub(crate) mod tests {
         }
         assert!(engine.export_torrent(id).unwrap().tracker_failing);
         assert!(engine.pause_torrents(&[id]).await.is_empty());
+        let stats = engine.stats().await;
+        assert_eq!((stats.active_torrents, stats.waiting_torrents), (0, 0));
         assert!(engine.resume_torrents(&[id]).await.is_empty());
+        assert_eq!(engine.stats().await.active_torrents, 1);
         assert_eq!(engine.bump_consecutive_fails(id), 1);
     }
 
@@ -352,23 +331,6 @@ pub(crate) mod tests {
         assert_eq!(current().as_deref(), Some(first));
         engine.torrents.get(&id).unwrap().advance_tracker();
         assert_eq!(current().as_deref(), Some(second));
-    }
-
-    #[tokio::test]
-    async fn pages_follow_queue_order() {
-        let engine = engine_with_cap(1);
-        for i in [5, 3, 9, 1] {
-            let name = format!("t{i}");
-            engine.add_torrent_metainfo(meta(&name, i)).await.unwrap();
-        }
-        let (items, total) = engine.list_torrents_paginated(&TorrentQuery {
-            offset: 1,
-            limit: 2,
-            ..Default::default()
-        });
-        let names: Vec<_> = items.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!((names, total), (vec!["t3", "t9"], 4));
-        engine.shutdown().await;
     }
 
     #[tokio::test]
@@ -433,8 +395,4 @@ pub(crate) mod tests {
         assert!(state(first).is_stopped());
         assert!(state(second).is_active());
     }
-
-    // Silences unused-import warning when not all helpers consumed in this file.
-    #[allow(dead_code)]
-    fn _phantom(_: PresetPolicy) {}
 }

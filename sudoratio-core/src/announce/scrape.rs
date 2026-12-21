@@ -1,4 +1,4 @@
-//! Scrape requests, timed and grouped as Transmission does (`announcer.cc`).
+//! Scrape requests: timed and grouped as Transmission does (`announcer.cc`), or once per launch.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use super::unix_millis_now;
 use crate::error::SudoratioError;
 use crate::preset::PresetPolicy;
 use crate::profile::codec::url_encode;
-use crate::profile::ClientProfileSpec;
+use crate::profile::{ClientProfileSpec, Scrape};
 use crate::state::Engine;
 use crate::torrent::TorrentId;
 
@@ -131,7 +131,9 @@ impl Engine {
         for e in self.torrents.iter() {
             let (client, session) = {
                 let mut s = e.state.lock();
-                if !s.state.is_active() || !s.scrape.take_due(now) {
+                let timed = s.client.as_ref();
+                let timed = timed.is_some_and(|c| c.scrape == Scrape::Transmission);
+                if !timed || !s.state.is_active() || !s.scrape.take_due(now) {
                     continue;
                 }
                 (s.client.clone(), s.session)
@@ -149,9 +151,38 @@ impl Engine {
             for ids in ids.chunks(MAX_HASHES) {
                 let (engine, url, ids) = (self.clone(), url.clone(), ids.to_vec());
                 let (client, policy) = (client.clone(), policy.clone());
-                tokio::spawn(async move { engine.scrape(&url, &client, &policy, &ids).await });
+                tokio::spawn(async move {
+                    let _permit = match &engine.announce_concurrency {
+                        Some(sem) => sem.acquire().await.ok(),
+                        None => None,
+                    };
+                    engine.scrape(&url, &client, &policy, &ids).await
+                });
             }
         }
+    }
+
+    /// Scrapes a torrent that this client has not scraped yet. Waits a second at most, so a
+    /// slow tracker can't hold up the announce, whose permit covers this too.
+    pub(super) async fn scrape_on_load(
+        &self,
+        id: TorrentId,
+        announce_url: &str,
+        client: &ClientProfileSpec,
+        session: u32,
+    ) {
+        let Some(policy) = self.torrents.get(&id).and_then(|e| {
+            let first = e.with_state(|s| s.scrape.last.replace(unix_secs_now()).is_none());
+            first.then(|| e.policy_snapshot())
+        }) else {
+            return;
+        };
+        let Some(url) = scrape_url(announce_url) else {
+            return;
+        };
+        let ids = [(id, session)];
+        let scrape = self.scrape(&url, client, &policy, &ids);
+        let _ = tokio::time::timeout(Duration::from_secs(1), scrape).await;
     }
 
     async fn scrape(
@@ -161,10 +192,6 @@ impl Engine {
         policy: &PresetPolicy,
         ids: &[(TorrentId, u32)],
     ) {
-        let _permit = match &self.announce_concurrency {
-            Some(sem) => sem.acquire().await.ok(),
-            None => None,
-        };
         let result = self.fetch_scrape(url, client, policy, ids).await;
         if let Err(error) = &result {
             tracing::debug!(%error, torrents = ids.len(), "scrape failed");

@@ -1,6 +1,19 @@
 client = "utorrent"
 name = "µTorrent"
 
+[version."3.2.2_28500"]
+inherits = "3.5.4_44498"
+user_agent = "uTorrent/3220(28500)"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&corrupt=0&key={key}&event={event}&numwant={numwant}&compact=1&no_peer_id=1&ipv6={ipv6}"
+numwant_on_stop = 200
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept-Encoding: gzip",
+    "Accept-Language: {locale}",
+    "Connection: Close",
+]
+peer_id.prefix = "-UT3220-To"
+
 [version."3.5.4_44498"]
 user_agent = "uTorrent/354(111783378)(44498)"
 query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&corrupt=0&key={key}&event={event}&numwant={numwant}&compact=1&no_peer_id=1"
@@ -14,15 +27,10 @@ peer_id = { prefix = "-UT354S-\u00d2\u00ad", random = "bytes", renew = "never" }
 key = { random = "hex8", case = "upper", renew = "on_start" }
 url_encoding = { unreserved = "-", hex = "lower" }
 
-[version."3.2.2_28500"]
+[version."3.6.0_47390"]
 inherits = "3.5.4_44498"
-user_agent = "uTorrent/3220(28500)"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&corrupt=0&key={key}&event={event}&numwant={numwant}&compact=1&no_peer_id=1&ipv6={ipv6}"
-numwant_on_stop = 200
-headers = [
-    "User-Agent: {user_agent}",
-    "Accept-Encoding: gzip",
-    "Accept-Language: {locale}",
-    "Connection: Close",
-]
-peer_id.prefix = "-UT3220-To"
+user_agent = "uTorrent/360(113359134)(47390)"
+peer_id = { prefix = "-UT360S-\u001e\u00b9", shared = true }
+key = { renew = "never", shared = true }
+scrape = "on_load"
+handshake_reserved = "0000000000100005"

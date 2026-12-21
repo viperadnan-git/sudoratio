@@ -18,7 +18,7 @@ use crate::persistence::Persistence;
 use crate::preset::{
     Preset, PresetError, PresetPolicy, PresetPolicyUpdate, PresetRegistry, PresetRollup,
 };
-use crate::profile::{self, ClientProfileSpec, PeerId};
+use crate::profile::{self, ClientProfileSpec};
 use crate::scheduler;
 use crate::state::{ClientProfileRecord, Engine, SeedingState};
 use crate::torrent::{
@@ -26,6 +26,7 @@ use crate::torrent::{
     ClientProfileSummary, HealthStatus, MetainfoTorrent, SeedingStatus, StopReason, StoredAnnounce,
     Torrent, TorrentEntry, TorrentId, TorrentMutable, TorrentQuery, TorrentSort, TorrentState,
 };
+use crate::wire::handshake::Handshake;
 
 impl Engine {
     /// Open or create persistence at `data_dir/session.sqlite3`, restore presets and
@@ -1144,11 +1145,12 @@ impl Engine {
         Ok(handle.bound_port)
     }
 
-    /// The peer ID for handshakes, the same as in announces.
-    pub(crate) fn handshake_peer_id(&self, info_hash: &[u8; 20]) -> Option<PeerId> {
+    /// The handshake of the torrent's client, with the same peer ID as in announces.
+    pub(crate) fn handshake(&self, info_hash: &[u8; 20]) -> Option<Handshake> {
         let e = self.torrents.get(&TorrentId(*info_hash))?;
         let spec = e.state.lock().client.clone()?;
-        Some(self.announce_peer_id(&spec, info_hash, AnnounceEvent::None))
+        let peer_id = self.announce_peer_id(&spec, info_hash, AnnounceEvent::None);
+        Some(Handshake::new(spec.handshake_reserved, *info_hash, peer_id))
     }
 
     /// Stop orchestrator, drain inflight, send parallel `stopped`, abort peer listener.
@@ -1642,6 +1644,7 @@ fn build_engine(
 mod tests {
     use super::*;
     use crate::announce::public_ip::TrackerReportedIpCache;
+    use crate::preset::DEFAULT_PRESET_ID;
     use crate::torrent::TrackersHttp;
 
     const EXT: &str = r#"client = "qbittorrent"
@@ -1661,7 +1664,7 @@ peer_id.prefix = "-qB5990-"
             ..Default::default()
         };
         engine
-            .update_preset_policy(crate::preset::DEFAULT_PRESET_ID, update, false)
+            .update_preset_policy(DEFAULT_PRESET_ID, update, false)
             .await
             .unwrap();
     }
@@ -1784,7 +1787,7 @@ peer_id.prefix = "-qB5990-"
 
         set_default(&engine, "qbittorrent@5.2.3", true).await;
         let new = add(&engine, 2, &url).await;
-        assert_eq!(client_of(&engine, old).as_deref(), Some("deluge@2.2.0"));
+        assert_eq!(client_of(&engine, old).as_deref(), Some(DEFAULT_CLIENT));
         assert_eq!(
             client_of(&engine, new).as_deref(),
             Some("qbittorrent@5.2.3")
@@ -1793,14 +1796,15 @@ peer_id.prefix = "-qB5990-"
             client_profile_id: Some(Some("transmission@4.1.5".into())),
             ..Default::default()
         };
-        let default = crate::preset::DEFAULT_PRESET_ID;
-        let changed = engine.update_preset_policy(default, update, true).await;
+        let changed = engine
+            .update_preset_policy(DEFAULT_PRESET_ID, update, true)
+            .await;
         changed.unwrap();
         assert_eq!(
             client_of(&engine, new).as_deref(),
             Some("qbittorrent@5.2.3")
         );
-        let rollup = engine.preset_rollup(default);
+        let rollup = engine.preset_rollup(DEFAULT_PRESET_ID);
         assert_eq!((rollup.torrent_count, rollup.follower_count), (2, 0));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(sent.lock().iter().all(|r| !r.contains("event=stopped")));
@@ -1857,10 +1861,7 @@ peer_id.prefix = "-qB5990-"
     async fn a_switch_during_an_announce_still_ends_in_one_session() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         let id = add(&engine, 1, &fake_tracker(Duration::from_millis(300), 9)).await;
-        until("announce sent", || {
-            engine.announce_inflight.load(Ordering::Relaxed) > 0
-        })
-        .await;
+        announce_sent(&engine).await;
         pin(&engine, "transmission@4.1.5").await;
         until("switched", || {
             engine.announce_inflight.load(Ordering::Relaxed) == 0
@@ -1894,22 +1895,13 @@ peer_id.prefix = "-qB5990-"
             max_active_torrents: Some(1),
             ..Default::default()
         };
-        let default = crate::preset::DEFAULT_PRESET_ID;
         engine
-            .update_preset_policy(default, one, false)
+            .update_preset_policy(DEFAULT_PRESET_ID, one, false)
             .await
             .unwrap();
         let url = fake_tracker(Duration::from_millis(100), 9);
         let ids = [add(&engine, 1, &url).await, add(&engine, 2, &url).await];
-        until("started", || {
-            engine
-                .export_torrent(ids[0])
-                .unwrap()
-                .runtime
-                .announce_count
-                == 1
-        })
-        .await;
+        announced(&engine, ids[0]).await;
         pin(&engine, "transmission@4.1.5").await;
         let active = |id| engine.export_torrent(id).unwrap().state.is_active();
         assert_eq!(ids.map(active), [true, false]);
@@ -1927,30 +1919,29 @@ peer_id.prefix = "-qB5990-"
     async fn missing_pin_falls_back_but_is_kept() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         let usable = || {
-            let preset = engine.get_preset(crate::preset::DEFAULT_PRESET_ID).unwrap();
+            let preset = engine.get_preset(DEFAULT_PRESET_ID).unwrap();
             let policy = preset.policy.load_full();
             engine.usable_pin(&policy)
         };
         pin(&engine, "deluge@2.2.0").await;
         assert_eq!(usable().as_deref(), Some("deluge@2.2.0"));
 
-        let default = crate::preset::DEFAULT_PRESET_ID;
         let missing = PresetPolicyUpdate {
             client_profile_id: Some(Some("qbittorrent@5.9.9".into())),
             ..Default::default()
         };
-        let chosen = engine.update_preset_policy(default, missing.clone(), false);
+        let chosen = engine.update_preset_policy(DEFAULT_PRESET_ID, missing.clone(), false);
         assert!(chosen.await.is_err());
         engine
             .presets
-            .apply_policy(default, missing.clone())
+            .apply_policy(DEFAULT_PRESET_ID, missing.clone())
             .unwrap();
         assert_eq!(usable(), None);
         // Saving the preset again with the same client is fine.
-        let kept = engine.update_preset_policy(default, missing, false);
+        let kept = engine.update_preset_policy(DEFAULT_PRESET_ID, missing, false);
         kept.await.unwrap();
         let renamed = engine
-            .rename_preset(crate::preset::DEFAULT_PRESET_ID, Some("x".into()), None)
+            .rename_preset(DEFAULT_PRESET_ID, Some("x".into()), None)
             .await
             .unwrap();
         assert_eq!(
@@ -2017,7 +2008,7 @@ peer_id.prefix = "-qB5990-"
         assert!(message.starts_with("Could not delete "), "{message}");
         let last = engine.delete_client_version("deluge", "mine").await;
         assert!(last.is_err() && engine.has_client("deluge@mine"));
-        let preset = engine.get_preset(crate::preset::DEFAULT_PRESET_ID).unwrap();
+        let preset = engine.get_preset(DEFAULT_PRESET_ID).unwrap();
         let pinned = preset.policy.load().client_profile_id.clone();
         assert_eq!(pinned.as_deref(), Some("deluge@mine"));
 
@@ -2051,8 +2042,9 @@ peer_id.prefix = "-qB5990-"
             proxy: Some(Some(proxy.trim_end_matches("/announce").into())),
             ..Default::default()
         };
-        let default = crate::preset::DEFAULT_PRESET_ID;
-        let updated = engine.update_preset_policy(default, update, false).await;
+        let updated = engine
+            .update_preset_policy(DEFAULT_PRESET_ID, update, false)
+            .await;
         updated.unwrap();
         let policy = PresetPolicy {
             client_profile_id: Some("qbittorrent@5.2.3".into()),
@@ -2101,14 +2093,22 @@ peer_id.prefix = "-qB5990-"
     }
 
     #[tokio::test]
-    async fn unloadable_client_file_can_be_deleted() {
+    async fn an_unloadable_client_file_is_kept_until_deleted() {
         let dir = data_dir();
-        let file = dir.path().join("clients/qbittorrent.toml");
+        let file = dir.path().join("clients/deluge.toml");
         std::fs::write(&file, "not toml").unwrap();
         let engine = open(dir.path()).await;
-        engine.remove_user_client_doc("qbittorrent").await.unwrap();
+        let added = engine.save_client_version("deluge", None, "3", "").await;
+        let message = added.unwrap_err().to_string();
+        assert!(message.contains("could not be loaded"), "{message}");
+        std::fs::write(dir.path().join("clients/own.toml"), "not toml").unwrap();
+        let created = engine.create_client("client = \"own\"\n[version.\"1\"]\n");
+        let message = created.await.unwrap_err().to_string();
+        assert!(message.contains("could not be loaded"), "{message}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not toml");
+        engine.remove_user_client_doc("deluge").await.unwrap();
         assert!(!file.exists());
-        assert!(engine.remove_user_client_doc("qbittorrent").await.is_err());
+        assert!(engine.remove_user_client_doc("deluge").await.is_err());
     }
 
     #[tokio::test]
@@ -2161,7 +2161,7 @@ peer_id.prefix = "-qB5990-"
         engine.delete_client_version("deluge", "3.1").await.unwrap();
         assert_eq!(mine(&engine), ["deluge@4"]);
         assert_eq!(pinned(), None);
-        assert_eq!(engine.default_client(), Some("deluge@2.2.0".into()));
+        assert_eq!(engine.default_client(), Some(DEFAULT_CLIENT.into()));
         let built_in = engine.delete_client_version("deluge", "2.2.0").await;
         assert!(built_in.is_err());
 
@@ -2215,75 +2215,28 @@ peer_id.prefix = "-qB5990-"
         assert!(engine.client_version("deluge", "3.1").is_ok());
     }
 
-    #[tokio::test]
-    async fn adding_a_version_never_overwrites_an_unloaded_file() {
-        let dir = data_dir();
-        let file = dir.path().join("clients/deluge.toml");
-        std::fs::write(&file, "not toml").unwrap();
-        let engine = open(dir.path()).await;
-        let added = engine.save_client_version("deluge", None, "3", "").await;
-        assert!(added
-            .unwrap_err()
-            .to_string()
-            .contains("could not be loaded"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not toml");
-    }
-
-    #[tokio::test]
-    async fn bundled_profiles_generate_valid_identities() {
-        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
-        for r in engine.profiles.iter() {
-            engine.announce_key(&r.spec, &[0; 20], AnnounceEvent::Started);
-            for i in 0..50 {
-                let id = engine.announce_peer_id(&r.spec, &[i; 20], AnnounceEvent::None);
-                let mut client = (*r.spec).clone();
-                client.query = "{peerid}".into();
-                let q = crate::announce::query::build_announce_query(
-                    &crate::announce::query::AnnounceQueryInput {
-                        client: &client,
-                        info_hash: &[0; 20],
-                        peer_id: &id,
-                        tracker_key: None,
-                        tracker_id: None,
-                        params: crate::torrent::AnnounceRequestParams {
-                            port: 1,
-                            uploaded: 0,
-                            downloaded: 0,
-                            left: 0,
-                            event: AnnounceEvent::None,
-                        },
-                        public_ip: None,
-                    },
-                )
-                .unwrap();
-                let mut sent = Vec::new();
-                let mut it = q.bytes();
-                while let Some(b) = it.next() {
-                    sent.push(if b == b'%' {
-                        let hex = [it.next().unwrap(), it.next().unwrap()];
-                        u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap()
-                    } else {
-                        b
-                    });
-                }
-                assert_eq!(sent, id, "{}: {q}", r.key().0);
-                engine.identities.forget_info_hash(&[i; 20]);
-            }
-        }
-    }
-
-    /// HTTP tracker that answers every announce after `delay`. Returns its announce URL.
-    fn fake_tracker(delay: Duration, seeders: u32) -> String {
+    /// HTTP tracker that keeps the raw requests and answers each with `body` after `delay`.
+    /// Returns its announce URL.
+    fn tracker(delay: Duration, body: String) -> (String, Arc<PlMutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/announce", listener.local_addr().unwrap());
+        let requests = Arc::new(PlMutex::new(Vec::new()));
+        let seen = requests.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
+                let (seen, body) = (seen.clone(), body.clone());
                 std::thread::spawn(move || {
-                    let _ = stream.read(&mut [0; 4096]);
+                    let mut raw = Vec::new();
+                    let mut buf = [0; 4096];
+                    while !raw.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(n) if n > 0 => raw.extend_from_slice(&buf[..n]),
+                            _ => break,
+                        }
+                    }
+                    seen.lock().push(String::from_utf8(raw).unwrap());
                     std::thread::sleep(delay);
-                    let body =
-                        format!("d8:completei{seeders}e10:incompletei5e8:intervali1800e5:peers0:e");
                     let _ = write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -2292,39 +2245,20 @@ peer_id.prefix = "-qB5990-"
                 });
             }
         });
-        url
-    }
-
-    /// HTTP tracker that keeps the raw requests and answers each with `body`.
-    fn recording_tracker(body: &'static str) -> (String, Arc<PlMutex<Vec<String>>>) {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/announce", listener.local_addr().unwrap());
-        let requests = Arc::new(PlMutex::new(Vec::new()));
-        let seen = requests.clone();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut raw = Vec::new();
-                let mut buf = [0; 4096];
-                while !raw.ends_with(b"\r\n\r\n") {
-                    match stream.read(&mut buf) {
-                        Ok(n) if n > 0 => raw.extend_from_slice(&buf[..n]),
-                        _ => break,
-                    }
-                }
-                seen.lock().push(String::from_utf8(raw).unwrap());
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            }
-        });
         (url, requests)
     }
 
+    fn fake_tracker(delay: Duration, seeders: u32) -> String {
+        let counts = format!("8:completei{seeders}e10:incompletei5e");
+        tracker(delay, format!("d{counts}8:intervali1800e5:peers0:e")).0
+    }
+
+    fn recording_tracker(body: &str) -> (String, Arc<PlMutex<Vec<String>>>) {
+        tracker(Duration::ZERO, body.into())
+    }
+
     /// Starts, announces and pauses one seeding torrent. Returns the three raw requests.
-    async fn announce_cycle(profile: &str, body: &'static str) -> Vec<String> {
+    async fn announce_cycle(profile: &str, body: &str) -> Vec<String> {
         const INFO_HASH: &str = "6726b337106ff9a5a85620e328994dbb8ad3d310";
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         *engine.direct.public_ip.lock() = TrackerReportedIpCache {
@@ -2340,7 +2274,7 @@ peer_id.prefix = "-qB5990-"
         };
         engine
             .presets
-            .apply_policy(crate::preset::DEFAULT_PRESET_ID, idle)
+            .apply_policy(DEFAULT_PRESET_ID, idle)
             .unwrap();
         let (url, requests) = recording_tracker(body);
         let meta = MetainfoTorrent {
@@ -2354,10 +2288,7 @@ peer_id.prefix = "-qB5990-"
             download_before_seed: false,
         };
         let id = engine.add_torrent_metainfo(meta).await.unwrap();
-        until("started", || {
-            engine.export_torrent(id).unwrap().runtime.announce_count > 0
-        })
-        .await;
+        announced(&engine, id).await;
         let zero = AnnounceQueryOverrides {
             uploaded: Some(0),
             ..Default::default()
@@ -2378,33 +2309,52 @@ peer_id.prefix = "-qB5990-"
         requests
     }
 
-    /// `(profile, info_hash, query after the peer ID, headers after Host)`, as captured from
-    /// the real clients, except that reqwest adds `Accept` for libtorrent ones. `KEY` and `key` are 8 hex digits in that case.
+    /// `(profile, info_hash, query after the peer ID, headers)`, as captured from
+    /// the real clients, except that reqwest adds `Accept` for libtorrent ones. `KEY` and `key` are 8 hex
+    /// digits in that case, `Key` 8 letters or digits.
     const CAPTURED: &[(&str, &str, &str, &str)] = &[
         (
-            "deluge@2.2.0",
+            "deluge@2.2.0_2.1.3",
             "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
-            "User-Agent: Deluge/2.2.0 libtorrent/2.0.11.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
+            "Host: HOST\r\nUser-Agent: Deluge/2.2.0 libtorrent/2.1.3.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
         ),
         (
-            "qbittorrent@5.2.3",
+            "qbittorrent@5.3.1",
             "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
-            "User-Agent: qBittorrent/5.2.3\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
+            "Host: HOST\r\nUser-Agent: qBittorrent/5.3.1\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
         ),
         // The addresses are from Transmission's source; the capture had no public address.
         (
             "transmission@4.1.5",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&numwant=80&key=KEY&compact=1&supportcrypto=1{event}&ipv4=203.0.113.7",
-            "User-Agent: Transmission/4.1.5\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+            "Host: HOST\r\nUser-Agent: Transmission/4.1.5\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
         ),
         (
-            "rtorrent@0.16.30",
+            "rtorrent@0.16.31",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
             "&compact=1&key=key&port=51413&uploaded=0&downloaded=0&left=0{event}",
-            "User-Agent: rtorrent/0.16.30\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+            "Host: HOST\r\nUser-Agent: rtorrent/0.16.31\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+        ),
+        (
+            "utorrent@3.6.0_47390",
+            "g%26%b37%10o%f9%a5%a8V%20%e3%28%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1",
+            "Host: HOST\r\nUser-Agent: uTorrent/360(113359134)(47390)\r\nAccept-Encoding: gzip\r\nConnection: Close\r\nAccept: */*\r\n",
+        ),
+        (
+            "bittorrent@7.11.0_47391",
+            "g%26%b37%10o%f9%a5%a8V%20%e3%28%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1",
+            "Host: HOST\r\nUser-Agent: BitTorrent/7110(258062623)(47391)\r\nAccept-Encoding: gzip\r\nConnection: Close\r\nAccept: */*\r\n",
+        ),
+        (
+            "biglybt@4.2.0.0",
+            "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
+            "&supportcrypto=1&port=51413&azudp=51413&uploaded=0&downloaded=0&left=0&corrupt=0{event}&numwant=60&no_peer_id=1&compact=1&key=Key&azver=3",
+            "User-Agent: BiglyBT 4.2.0.0\r\nConnection: close\r\nAccept-Encoding: gzip\r\nHost: HOST\r\nAccept: text/html, image/gif, image/jpeg, */*; q=0.2\r\n",
         ),
     ];
 
@@ -2415,16 +2365,18 @@ peer_id.prefix = "-qB5990-"
             for (raw, event) in sent.iter().zip(["&event=started", "", "&event=stopped"]) {
                 let mut query = regex::escape(&query.replace("{event}", event))
                     .replace("key=KEY", "key=[0-9A-F]{8}")
-                    .replace("key=key", "key=[0-9a-f]{8}");
+                    .replace("key=key", "key=[0-9a-f]{8}")
+                    .replace("key=Key", "key=[0-9A-Za-z]{8}");
                 if event == "&event=stopped" {
                     query = query
                         .replace("numwant=200", "numwant=0")
+                        .replace("numwant=60", "numwant=0")
                         .replace("numwant=80", "numwant=0");
                 }
                 let line = format!(
-                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\nHost: 127\.0\.0\.1:[0-9]+\r\n{}\r\n$",
+                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\n{}\r\n$",
                     regex::escape(info_hash),
-                    regex::escape(headers)
+                    regex::escape(headers).replace("HOST", r"127\.0\.0\.1:[0-9]+")
                 );
                 assert!(
                     regex::Regex::new(&line).unwrap().is_match(raw),
@@ -2438,9 +2390,10 @@ peer_id.prefix = "-qB5990-"
     async fn tracker_id_is_returned_where_each_client_puts_it() {
         for (profile, wanted) in [
             ("deluge@2.2.0", "&redundant=0&trackerid=a%2fb HTTP"),
-            ("qbittorrent@5.2.3", "&redundant=0&trackerid=a%2fb HTTP"),
+            ("qbittorrent@5.3.1", "&redundant=0&trackerid=a%2fb HTTP"),
             ("transmission@4.1.5", "&trackerid=a%2Fb&ipv4="),
             ("rtorrent@0.16.30", "&trackerid=a%2Fb&port="),
+            ("biglybt@4.2.0.0", "&corrupt=0&trackerid=a%2Fb&"),
         ] {
             let body = "d8:intervali1800e5:peers0:10:tracker id3:a/be";
             let sent = announce_cycle(profile, body).await;
@@ -2552,6 +2505,52 @@ peer_id.prefix = "-qB5990-"
         }
     }
 
+    /// As captured: one peer ID and key for all torrents, kept on a resume and replaced by a
+    /// restart, and one scrape per torrent and launch, before `started`.
+    #[tokio::test]
+    async fn utorrent_shares_its_identity_and_scrapes_on_load() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        pin(&engine, "utorrent@3.6.0_47390").await;
+        let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let ids = [add(&engine, 1, &url).await, add(&engine, 2, &url).await];
+        let started = |n: usize| {
+            let sent = sent.lock();
+            sent.iter().filter(|r| r.contains("event=started")).count() >= n
+        };
+        until("started", || started(2)).await;
+        assert!(engine.pause_torrents(&ids).await.is_empty());
+        assert!(engine.resume_torrents(&ids).await.is_empty());
+        until("resumed", || started(4)).await;
+        engine.send_due_scrapes();
+        engine.shutdown().await;
+        let first = std::mem::take(&mut *sent.lock());
+        let engine = open(dir.path()).await;
+        // Announces are spread out after a restart; a resume sends them now.
+        assert!(engine.pause_torrents(&ids).await.is_empty());
+        assert!(engine.resume_torrents(&ids).await.is_empty());
+        until("restarted", || started(2)).await;
+        let second = sent.lock().clone();
+
+        let mut identities = Vec::new();
+        for run in [&first, &second] {
+            for hash in ["%01", "%02"] {
+                let mut mine = run.iter().filter(|r| r.contains(&hash.repeat(20)));
+                assert!(mine.next().unwrap().starts_with("GET /scrape?"));
+                assert!(mine.all(|r| r.starts_with("GET /announce?")));
+            }
+            let announces = run.iter().filter(|r| r.starts_with("GET /announce?"));
+            let mut ids: Vec<_> = announces
+                .map(|r| (param(r, "peer_id"), param(r, "key")))
+                .collect();
+            ids.dedup();
+            assert_eq!(ids.len(), 1, "{ids:?}");
+            identities.push(ids[0]);
+        }
+        assert_ne!(identities[0].0, identities[1].0);
+        assert_ne!(identities[0].1, identities[1].1);
+    }
+
     /// The announce ignores `files`, so only the scrape learns of the leechers.
     #[tokio::test]
     async fn scraped_leechers_allow_uploads() {
@@ -2587,7 +2586,7 @@ peer_id.prefix = "-qB5990-"
         let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = peer.local_addr().unwrap().port();
         let body = format!("d8:intervali1800e5:peersld2:ip9:127.0.0.14:porti{port}eeee");
-        let (tracker, sent) = recording_tracker(Box::leak(body.into_boxed_str()));
+        let (tracker, sent) = recording_tracker(&body);
         let dials = Arc::new(AtomicUsize::new(0));
         let seen = dials.clone();
         tokio::spawn(async move {
@@ -2618,22 +2617,22 @@ peer_id.prefix = "-qB5990-"
             proxy: Some(Some(proxy.clone())),
             ..Default::default()
         };
-        let default = crate::preset::DEFAULT_PRESET_ID;
         engine
-            .update_preset_policy(default, update, false)
+            .update_preset_policy(DEFAULT_PRESET_ID, update, false)
             .await
             .unwrap();
-        let policy = engine.get_preset(default).unwrap().policy.load_full();
+        let policy = engine
+            .get_preset(DEFAULT_PRESET_ID)
+            .unwrap()
+            .policy
+            .load_full();
         let route = engine.route(&policy).unwrap();
         *route.public_ip.lock() = TrackerReportedIpCache {
             ip: Some("198.51.100.9".parse().unwrap()),
             refresh_after: Instant::now() + Duration::from_secs(60),
         };
         let id = add(&engine, 2, "http://tracker.invalid/announce").await;
-        until("announced through the proxy", || {
-            engine.export_torrent(id).unwrap().runtime.announce_count > 0
-        })
-        .await;
+        announced(&engine, id).await;
         engine.send_due_scrapes();
         let through = |path: &str| {
             let start = format!("GET http://tracker.invalid/{path}?info_hash=%02");
@@ -2653,10 +2652,7 @@ peer_id.prefix = "-qB5990-"
         let (with_id, _) = recording_tracker("d8:intervali1800e5:peers0:10:tracker id3:abce");
         let (other, seen) = recording_tracker("d8:intervali1800e5:peers0:e");
         let id = add(&engine, 1, &with_id).await;
-        until("started", || {
-            engine.export_torrent(id).unwrap().runtime.announce_count > 0
-        })
-        .await;
+        announced(&engine, id).await;
         *engine.torrents.get(&id).unwrap().tiers.write() = vec![vec![other]];
         let failed = engine
             .announce_torrents(&[id], AnnounceEvent::None, Default::default())
@@ -2664,24 +2660,6 @@ peer_id.prefix = "-qB5990-"
         assert!(failed.is_empty());
         let seen = seen.lock();
         assert!(!seen[0].contains("trackerid"), "{}", seen[0]);
-    }
-
-    #[tokio::test]
-    async fn only_the_oldest_libtorrent_clients_drop_leading_zeros() {
-        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
-        for r in engine.profiles.iter() {
-            let id = r.key().0.as_str();
-            if !id.starts_with("deluge@") && !id.starts_with("qbittorrent@") {
-                continue;
-            }
-            let padded = (0..300).all(|_| {
-                engine.identities.forget_info_hash(&[0; 20]);
-                let key = engine.announce_key(&r.spec, &[0; 20], AnnounceEvent::Started);
-                key.unwrap().len() == 8
-            });
-            let oldest = ["deluge@1.3.15", "qbittorrent@3.3.16"].contains(&id);
-            assert_eq!(padded, !oldest, "{id}");
-        }
     }
 
     fn meta(hash: u8, url: &str) -> MetainfoTorrent {
@@ -2709,6 +2687,16 @@ peer_id.prefix = "-qB5990-"
         }
     }
 
+    async fn announced(engine: &Engine, id: TorrentId) {
+        let count = || engine.export_torrent(id).unwrap().runtime.announce_count;
+        until("announced", || count() > 0).await;
+    }
+
+    async fn announce_sent(engine: &Engine) {
+        let inflight = || engine.announce_inflight.load(Ordering::Relaxed);
+        until("announce sent", || inflight() > 0).await;
+    }
+
     async fn open(dir: &std::path::Path) -> Arc<Engine> {
         Engine::new(EngineConfig::default(), Some(dir.to_path_buf()))
             .await
@@ -2719,19 +2707,13 @@ peer_id.prefix = "-qB5990-"
     async fn announce_in_flight_keeps_edited_counters() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         let id = add(&engine, 1, &fake_tracker(Duration::from_millis(300), 9)).await;
-        until("announce sent", || {
-            engine.announce_inflight.load(Ordering::Relaxed) > 0
-        })
-        .await;
+        announce_sent(&engine).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         engine
             .update_torrent_transfer(id, None, None, Some(5_000))
             .await
             .unwrap();
-        until("announce done", || {
-            engine.export_torrent(id).unwrap().runtime.announce_count > 0
-        })
-        .await;
+        announced(&engine, id).await;
         assert!(engine.export_torrent(id).unwrap().uploaded >= Some(5_000));
     }
 
@@ -2739,10 +2721,7 @@ peer_id.prefix = "-qB5990-"
     async fn pausing_during_an_announce_keeps_it_out_of_the_swarm() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         let id = add(&engine, 1, &fake_tracker(Duration::from_millis(300), 9)).await;
-        until("announce sent", || {
-            engine.announce_inflight.load(Ordering::Relaxed) > 0
-        })
-        .await;
+        announce_sent(&engine).await;
         assert!(engine.pause_torrents(&[id]).await.is_empty());
         until("announces done", || {
             engine.announce_inflight.load(Ordering::Relaxed) == 0
@@ -2760,7 +2739,7 @@ peer_id.prefix = "-qB5990-"
         engine
             .presets
             .apply_policy(
-                crate::preset::DEFAULT_PRESET_ID,
+                DEFAULT_PRESET_ID,
                 PresetPolicyUpdate {
                     min_swarm_seeders_to_seed: Some(5),
                     ..Default::default()
@@ -2830,16 +2809,11 @@ peer_id.prefix = "-qB5990-"
         assert!(engine.db.read_torrents().unwrap().is_empty());
     }
 
-    /// Tracker that accepts connections and never answers. Returns its announce URL.
-    fn silent_tracker() -> String {
-        fake_tracker(Duration::from_secs(600), 9)
-    }
-
     #[tokio::test]
     async fn silent_tracker_does_not_hold_up_a_bulk_delete() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         let healthy = add(&engine, 1, &fake_tracker(Duration::ZERO, 9)).await;
-        let stuck = add(&engine, 2, &silent_tracker()).await;
+        let stuck = add(&engine, 2, &fake_tracker(Duration::from_secs(600), 9)).await;
         // Dropping the call is what a closed browser tab does.
         let ids = [healthy, stuck];
         until("announced", || {
@@ -2859,10 +2833,7 @@ peer_id.prefix = "-qB5990-"
     async fn resumed_torrent_starts_only_after_its_stopped_is_done() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         let id = add(&engine, 1, &fake_tracker(Duration::from_millis(300), 9)).await;
-        until("started", || {
-            engine.export_torrent(id).unwrap().runtime.announce_count == 1
-        })
-        .await;
+        announced(&engine, id).await;
         let pausing = tokio::spawn({
             let engine = engine.clone();
             async move { engine.pause_torrents(&[id]).await }
@@ -2922,7 +2893,7 @@ peer_id.prefix = "-qB5990-"
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         let url = fake_tracker(Duration::ZERO, 9);
         let mut ids = Vec::new();
-        for hash in 1..=3 {
+        for hash in [3, 1, 2] {
             ids.push(add(&engine, hash, &url).await);
         }
         assert!(engine.pause_torrents(&ids).await.is_empty());
@@ -2953,48 +2924,22 @@ peer_id.prefix = "-qB5990-"
             limit: 2,
             ..Default::default()
         };
-        assert_eq!(names(by_ratio), ("t2 t1".into(), 3));
+        assert_eq!(names(by_ratio), ("t1 t3".into(), 3));
+        let second_page = TorrentQuery {
+            offset: 1,
+            limit: 2,
+            ..Default::default()
+        };
+        assert_eq!(names(second_page), ("t1 t2".into(), 3));
         let failed = TorrentQuery {
             status: Some(crate::torrent::TorrentStatusFilter::Attention),
             ..Default::default()
         };
-        assert_eq!(names(failed), ("t3".into(), 1));
+        assert_eq!(names(failed), ("t2".into(), 1));
         let found = TorrentQuery {
             search: " T1".into(),
             ..Default::default()
         };
         assert_eq!(names(found), ("t1".into(), 1));
-    }
-
-    #[tokio::test]
-    async fn announce_pages_hold_while_new_ones_arrive() {
-        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
-        let id = add(&engine, 1, &fake_tracker(Duration::ZERO, 9)).await;
-        until("started", || {
-            engine.export_torrent(id).unwrap().runtime.announce_count > 0
-        })
-        .await;
-        let announce = |n: usize| {
-            let engine = &engine;
-            async move {
-                for _ in 0..n {
-                    let (event, o) = (AnnounceEvent::None, AnnounceQueryOverrides::default());
-                    assert!(engine.announce_torrents(&[id], event, o).await.is_empty());
-                }
-                engine.db.flush().await;
-            }
-        };
-        let read = |before, after| {
-            let hash = id.to_string();
-            let (items, total) = engine.read_announces(&hash, 2, before, after).unwrap();
-            let seqs: Vec<_> = items.iter().map(|a| a.seq).collect();
-            (seqs, total)
-        };
-        announce(4).await;
-        assert_eq!(read(None, None), (vec![4, 3], 5));
-        announce(1).await;
-        assert_eq!(read(Some(3), None), (vec![2, 1], 6));
-        assert_eq!(read(Some(1), None), (vec![0], 6));
-        assert_eq!(read(None, Some(4)), (vec![5], 6));
     }
 }

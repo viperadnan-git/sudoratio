@@ -182,7 +182,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+        "flex flex-col-reverse gap-2 empty:hidden sm:flex-row sm:justify-end",
         className,
       )}
       {...props}
@@ -194,6 +194,16 @@ function DialogFooter({
         </DialogPrimitive.Close>
       )}
     </div>
+  );
+}
+
+/** Left out of phone drawers, which close by swipe, a tap outside or their close button. */
+function DialogCancel(props: React.ComponentProps<typeof Button>) {
+  if (React.useContext(AsDrawer)) return null;
+  return (
+    <Button type="button" variant="ghost" {...props}>
+      {props.children ?? "Cancel"}
+    </Button>
   );
 }
 
@@ -228,6 +238,7 @@ function DialogDescription({
 
 export {
   Dialog,
+  DialogCancel,
   DialogClose,
   DialogContent,
   DialogDescription,

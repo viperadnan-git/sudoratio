@@ -28,8 +28,8 @@ mod tests {
             hex,
         };
         assert_eq!(
-            url_encode(b"a.Z9-\xad", &with("-", Case::Lower)),
-            "a%2eZ9-%ad"
+            url_encode(b"a.Z9-\x01\xad", &with("-", Case::Lower)),
+            "a%2eZ9-%01%ad"
         );
         assert_eq!(
             url_encode(b"a.Z9-\xad", &with(".", Case::Upper)),

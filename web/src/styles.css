@@ -316,11 +316,15 @@
 	color: var(--foreground);
 	font-family: var(--font-mono);
 	font-weight: 400;
-	/* 16px on phones, or iOS zooms in on focus. */
-	font-size: 1rem;
+	font-size: var(--text-xs);
 	line-height: 1.6;
-	@media (width >= 48rem) {
-		font-size: var(--text-xs);
+	/* iOS zooms in on focus below 16px, so phones get 16px drawn at the size of --text-xs. */
+	@media (width < 48rem) {
+		width: calc(100% / 0.8125);
+		height: calc(100% / 0.8125);
+		font-size: 1rem;
+		transform: scale(0.8125);
+		transform-origin: 0 0;
 	}
 	.token.comment,
 	.token.punctuation {

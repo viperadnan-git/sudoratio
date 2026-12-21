@@ -11,6 +11,7 @@ pub fn generate_key(spec: &KeySpec) -> String {
         KeyRandom::Hex8 => format!("{:08x}", rng.random::<u32>()),
         KeyRandom::Hex8Trimmed => format!("{:x}", rng.random_range(1..=u32::MAX)),
         KeyRandom::HexInt31 => format!("{:x}", rng.random_range(1..=i32::MAX)),
+        KeyRandom::Hex8Int31 => format!("{:08x}", rng.random_range(1..=i32::MAX)),
         KeyRandom::Alphanumeric8 => random_bytes_from(ALPHANUMERIC, 8)
             .into_iter()
             .map(char::from)
@@ -37,6 +38,7 @@ mod tests {
                 case,
                 renew,
                 keep_on_restart: false,
+                shared: false,
             })
         };
         for _ in 0..200 {
@@ -49,6 +51,8 @@ mod tests {
             }
             let k = key(KeyRandom::HexInt31, None);
             assert!(i32::from_str_radix(&k, 16).is_ok(), "{k}");
+            let k = key(KeyRandom::Hex8Int31, None);
+            assert!(k.len() == 8 && i32::from_str_radix(&k, 16).is_ok(), "{k}");
             let k = key(KeyRandom::Alphanumeric8, None);
             assert!(k.len() == 8 && k.bytes().all(|b| b.is_ascii_alphanumeric()));
         }

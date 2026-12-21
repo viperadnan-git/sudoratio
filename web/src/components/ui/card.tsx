@@ -2,20 +2,12 @@ import type * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-/** `bleed` drops the card on phones so a list runs edge to edge. */
-function Card({
-  className,
-  bleed = false,
-  ...props
-}: React.ComponentProps<"section"> & { bleed?: boolean }) {
+function Card({ className, ...props }: React.ComponentProps<"section">) {
   return (
     <section
       data-slot="card"
       className={cn(
-        "flex min-w-0 flex-col gap-4 py-5 text-sm text-card-foreground",
-        bleed
-          ? "max-md:-mx-4 md:overflow-hidden md:panel md:rounded-3xl"
-          : "overflow-hidden panel rounded-3xl",
+        "flex min-w-0 flex-col gap-4 overflow-hidden panel rounded-3xl py-5 text-sm text-card-foreground",
         className,
       )}
       {...props}
@@ -84,7 +76,7 @@ function CardRows({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="card-rows"
-      className={cn("-mb-5 divide-y border-t", className)}
+      className={cn("-mb-5 divide-y border-t max-md:divide-input", className)}
       {...props}
     />
   );

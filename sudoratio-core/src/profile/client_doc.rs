@@ -8,12 +8,14 @@ use serde::Deserialize;
 
 use super::peer_id::{generate_peer_id, PEER_ID_LEN};
 use super::schema::{
-    Case, ClientProfileSpec, KeyRandom, KeySpec, PeerIdRandom, PeerIdSpec, Renew, UrlEncoding,
+    Case, ClientProfileSpec, KeyRandom, KeySpec, PeerIdRandom, PeerIdSpec, Renew, Scrape,
+    UrlEncoding,
 };
 use crate::announce::headers::HEADER_PLACEHOLDERS;
 use crate::announce::query::{build_announce_query, AnnounceQueryInput};
 use crate::error::SudoratioError;
 use crate::torrent::{AnnounceEvent, AnnounceRequestParams};
+use crate::wire::handshake::DEFAULT_RESERVED;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,12 +35,16 @@ pub struct VersionSettings {
     pub user_agent: Option<String>,
     pub query: Option<String>,
     pub numwant: Option<i64>,
+    /// Defaults to `numwant`.
+    pub numwant_seeding: Option<i64>,
     pub numwant_on_stop: Option<i64>,
     pub headers: Option<Vec<String>>,
     pub peer_id: PeerIdSettings,
     pub key: Option<KeySettings>,
     pub url_encoding: UrlEncodingSettings,
-    pub scrape: Option<bool>,
+    pub scrape: Option<Scrape>,
+    /// 16 hex digits.
+    pub handshake_reserved: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -48,6 +54,7 @@ pub struct PeerIdSettings {
     pub prefix: Option<String>,
     pub random: Option<PeerIdRandom>,
     pub renew: Option<Renew>,
+    pub shared: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -57,6 +64,7 @@ pub struct KeySettings {
     pub case: Option<Case>,
     pub renew: Option<Renew>,
     pub keep_on_restart: Option<bool>,
+    pub shared: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -127,11 +135,14 @@ impl VersionSettings {
         }
         fill(&mut self.query, &parent.query);
         fill(&mut self.numwant, &parent.numwant);
+        fill(&mut self.numwant_seeding, &parent.numwant_seeding);
         fill(&mut self.numwant_on_stop, &parent.numwant_on_stop);
         fill(&mut self.headers, &parent.headers);
         fill(&mut self.scrape, &parent.scrape);
+        fill(&mut self.handshake_reserved, &parent.handshake_reserved);
         fill(&mut self.peer_id.random, &parent.peer_id.random);
         fill(&mut self.peer_id.renew, &parent.peer_id.renew);
+        fill(&mut self.peer_id.shared, &parent.peer_id.shared);
         fill(
             &mut self.url_encoding.unreserved,
             &parent.url_encoding.unreserved,
@@ -143,6 +154,7 @@ impl VersionSettings {
             fill(&mut key.case, &from.case);
             fill(&mut key.renew, &from.renew);
             fill(&mut key.keep_on_restart, &from.keep_on_restart);
+            fill(&mut key.shared, &from.shared);
         }
         self.inherits.clone_from(&parent.inherits);
     }
@@ -177,6 +189,13 @@ fn parse_prefix(prefix: &str) -> Result<Vec<u8>, String> {
             bytes.len()
         ));
     }
+    Ok(bytes)
+}
+
+fn parse_reserved(hex: &str) -> Result<[u8; 8], String> {
+    let mut bytes = [0; 8];
+    hex::decode_to_slice(hex, &mut bytes)
+        .map_err(|_| format!("`handshake_reserved` must be 16 hex digits, not {hex:?}"))?;
     Ok(bytes)
 }
 
@@ -238,6 +257,7 @@ impl ClientDoc {
                 case: k.case,
                 renew: k.renew.ok_or_else(|| missing("key.renew"))?,
                 keep_on_restart: k.keep_on_restart.unwrap_or(false),
+                shared: k.shared.unwrap_or(false),
             }),
             None => None,
         };
@@ -247,6 +267,7 @@ impl ClientDoc {
         {
             return Err("`key.keep_on_restart` needs `key.renew = \"never\"`".into());
         }
+        let numwant = s.numwant.ok_or_else(|| missing("numwant"))?;
         let name = self.name.as_ref();
         let name = name.or_else(|| built_in.and_then(|b| b.name.as_ref()));
         let spec = ClientProfileSpec {
@@ -254,7 +275,8 @@ impl ClientDoc {
             name: name.unwrap_or(&self.client).clone(),
             version: version.to_string(),
             query: s.query.ok_or_else(|| missing("query"))?,
-            numwant: s.numwant.ok_or_else(|| missing("numwant"))?,
+            numwant,
+            numwant_seeding: s.numwant_seeding.unwrap_or(numwant),
             numwant_on_stop: s.numwant_on_stop.unwrap_or(0),
             headers: headers
                 .iter()
@@ -264,6 +286,7 @@ impl ClientDoc {
                 prefix: parse_prefix(&s.peer_id.prefix.ok_or_else(|| missing("peer_id.prefix"))?)?,
                 random: s.peer_id.random.ok_or_else(|| missing("peer_id.random"))?,
                 renew: s.peer_id.renew.ok_or_else(|| missing("peer_id.renew"))?,
+                shared: s.peer_id.shared.unwrap_or(false),
             },
             key,
             url_encoding: UrlEncoding {
@@ -273,8 +296,18 @@ impl ClientDoc {
                     .hex
                     .ok_or_else(|| missing("url_encoding.hex"))?,
             },
-            scrape: s.scrape.unwrap_or(false),
+            scrape: s.scrape.unwrap_or(Scrape::Never),
+            handshake_reserved: match &s.handshake_reserved {
+                Some(hex) => parse_reserved(hex)?,
+                None => DEFAULT_RESERVED,
+            },
         };
+        let shared_key = spec.key.as_ref().filter(|k| k.shared);
+        if (spec.peer_id.shared && spec.peer_id.renew != Renew::Never)
+            || shared_key.is_some_and(|k| k.renew != Renew::Never || k.keep_on_restart)
+        {
+            return Err("`shared` needs `renew = \"never\"`, without `keep_on_restart`".into());
+        }
         try_query(&spec).map_err(|e| e.to_string())?;
         Ok(spec)
     }
@@ -327,6 +360,8 @@ inherits = "1.1"
 user_agent = "x/2.0"
 headers = ["User-Agent: {user_agent}"]
 numwant_on_stop = 9
+numwant_seeding = 7
+handshake_reserved = "8000000000130005"
 peer_id.prefix = "-X20-"
 key.random = "hex_int31"
 "#;
@@ -341,7 +376,14 @@ key.random = "hex_int31"
     fn versions_inherit_what_they_leave_out() {
         let v = resolve(FILE, "2.0").unwrap();
         assert_eq!((v.id.as_str(), v.name.as_str()), ("x@2.0", "x"));
-        assert_eq!((v.numwant, v.numwant_on_stop), (50, 9));
+        assert_eq!(
+            (v.numwant, v.numwant_seeding, v.numwant_on_stop),
+            (50, 7, 9)
+        );
+        assert_eq!(v.handshake_reserved, [0x80, 0, 0, 0, 0, 0x13, 0, 5]);
+        let old = resolve(FILE, "1.1").unwrap();
+        assert_eq!(old.numwant_seeding, 50);
+        assert_eq!(old.handshake_reserved, DEFAULT_RESERVED);
         assert_eq!(v.headers, [("User-Agent".into(), "x/2.0".into())]);
         assert_eq!(v.peer_id.prefix, b"-X20-");
         assert_eq!(v.peer_id.random, PeerIdRandom::UrlSafe);
@@ -445,6 +487,12 @@ key.random = "hex_int31"
                 "[\"User-Agent {user_agent}\"]",
                 "\"Name: value\"",
             ),
+            (
+                "renew = \"on_start\"",
+                "renew = \"on_start\", shared = true",
+                "`shared` needs `renew = \"never\"`",
+            ),
+            ("0000130005", "130005", "must be 16 hex digits"),
             (
                 "unreserved = \"-\"",
                 "unreserved = \"-&\"",

@@ -41,10 +41,9 @@ pub async fn handle_connection(stream: TcpStream, engine: Arc<Engine>) -> io::Re
         return Ok(());
     }
 
-    let Some(our_peer_id) = engine.handshake_peer_id(&peer_hs.info_hash) else {
+    let Some(our_hs) = engine.handshake(&peer_hs.info_hash) else {
         return Ok(());
     };
-    let our_hs = Handshake::new(peer_hs.info_hash, our_peer_id);
     conn.write_all(&our_hs.encode()).await?;
 
     // Drain reads (avoid TCP backpressure) but never write again.

@@ -1,21 +1,24 @@
 client = "biglybt"
 name = "BiglyBT"
 
+[version."4.0.0.0"]
+inherits = "4.2.0.0"
+user_agent = "BiglyBT 4.0.0.0"
+peer_id.prefix = "-BI4000-"
+
 [version."4.2.0.0"]
-user_agent = "BiglyBT 4.2.0.0;{os};Java {java}"
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&azudp={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&corrupt=0&event={event}&numwant={numwant}&no_peer_id=1&compact=1&key={key}&azver=3"
+user_agent = "BiglyBT 4.2.0.0"
+query = "info_hash={infohash}&peer_id={peerid}&supportcrypto=1&port={port}&azudp={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&corrupt=0&trackerid={trackerid}&event={event}&numwant={numwant}&no_peer_id=1&compact=1&key={key}&azver=3"
 numwant = 100
+numwant_seeding = 60
 headers = [
     "User-Agent: {user_agent}",
     "Connection: close",
     "Accept-Encoding: gzip",
-    "Accept: text/html, image/gif, image/jpeg, *; q=.2, */*; q=.2",
+    "Host: {host}",
+    "Accept: text/html, image/gif, image/jpeg, */*; q=0.2",
 ]
 peer_id = { prefix = "-BI4200-", random = "alphanumeric", renew = "on_stop" }
 key = { random = "alphanumeric8", renew = "on_stop" }
-url_encoding = { unreserved = "-_~()!.*", hex = "upper" }
-
-[version."4.0.0.0"]
-inherits = "4.2.0.0"
-user_agent = "BiglyBT 4.0.0.0;{os};Java {java}"
-peer_id.prefix = "-BI4000-"
+url_encoding = { unreserved = "-_.*", hex = "upper" }
+handshake_reserved = "8000000000130005"

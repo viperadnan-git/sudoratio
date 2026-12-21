@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/collapsible";
 import {
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -186,8 +187,8 @@ function ClientsPage() {
         </Empty>
       ) : (
         <div className="items-start gap-4 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-          <Card bleed className="py-0">
-            <ul className="divide-y max-md:border-y">
+          <Card className="py-0">
+            <ul className="divide-y max-md:divide-input">
               {clients.map((c) => (
                 <Collapsible
                   key={c.client}
@@ -576,14 +577,7 @@ function DeleteDialog({
         </DialogHeader>
 
         <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={onClose}
-            disabled={change.isPending}
-          >
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} disabled={change.isPending} />
           <Button
             type="button"
             variant="destructive"
@@ -628,12 +622,12 @@ function ViewSourceDialog({
               ? `# ${errorMessage(q.error, "Could not load the client")}`
               : (q.data?.toml ?? "# Loading…")
           }
-          className="h-[60svh]"
+          className="h-[45svh] sm:h-[60svh]"
         />
         <DialogFooter>
-          <Button type="button" variant="secondary" onClick={onClose}>
+          <DialogCancel variant="secondary" onClick={onClose}>
             Close
-          </Button>
+          </DialogCancel>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -766,7 +760,11 @@ function EditorDialog({
               onChange={setEdited}
               aria-invalid={change.isError}
               aria-describedby={change.isError ? "toml-error" : undefined}
-              className={shown.version ? "h-[34dvh]" : "h-[50dvh]"}
+              className={
+                shown.version
+                  ? "h-[28dvh] sm:h-[34dvh]"
+                  : "h-[40dvh] sm:h-[50dvh]"
+              }
             />
           </div>
           {change.isError && (
@@ -778,14 +776,10 @@ function EditorDialog({
             </FieldError>
           )}
           <DialogFooter>
-            <Button
-              type="button"
-              variant="ghost"
+            <DialogCancel
               disabled={change.isPending}
               onClick={dirty ? askFirst : onClose}
-            >
-              Cancel
-            </Button>
+            />
             <Button
               type="submit"
               disabled={
