@@ -308,6 +308,7 @@ impl Engine {
         match parse_tracker_announce(&body) {
             Ok(p) => {
                 tracing::debug!(interval = p.interval, ?p.seeders, ?p.leechers, "announce parsed");
+                let (mut seeders, mut leechers) = (p.seeders, p.leechers);
                 // Never write the sent counters back: the live ones moved on meanwhile.
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {
                     e_ent.promote_current_tracker();
@@ -321,13 +322,14 @@ impl Engine {
                         if let Some(id) = p.tracker_id.filter(|_| same_identity) {
                             s.tracker_ids.insert(announce_base.clone(), id);
                         }
-                        if let Some(seeders) = p.seeders {
-                            s.last_seeders = Some(seeders);
+                        if client.scrape {
+                            // Scrapes fill in what announces leave out.
+                            seeders = seeders.or(s.last_seeders);
+                            leechers = leechers.or(s.last_leechers);
                         }
-                        if let Some(leechers) = p.leechers {
-                            s.last_leechers = Some(leechers);
-                        }
-                        s.note_leechers(p.leechers);
+                        s.last_seeders = seeders.or(s.last_seeders);
+                        s.last_leechers = leechers.or(s.last_leechers);
+                        s.note_leechers(leechers);
                         if client.scrape && same_identity && event != AnnounceEvent::Stopped {
                             let has_counts =
                                 p.seeders.is_some() && p.leechers.is_some() && p.has_downloads;
@@ -346,8 +348,8 @@ impl Engine {
                 Ok(AnnounceOutcome {
                     announce_interval: Some(p.interval),
                     min_interval: p.min_interval,
-                    seeders: p.seeders,
-                    leechers: p.leechers,
+                    seeders,
+                    leechers,
                     peers: p.peers,
                 })
             }

@@ -241,8 +241,9 @@ impl BandwidthDispatcher {
         self.torrents.remove(&id);
     }
 
-    /// Per-announce hook: store swarm counts, resample the cap, recompute reported speeds.
-    pub fn on_announce_success(
+    /// After an announce or scrape: store swarm counts, resample the cap, recompute reported
+    /// speeds.
+    pub fn on_swarm_counts(
         &self,
         id: TorrentId,
         seeders: i64,

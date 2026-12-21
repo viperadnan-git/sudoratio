@@ -1061,7 +1061,7 @@ impl Engine {
     /// repositions the cap inside its swarm-aware band) and dispatches the outbound BT dial
     /// burst against peers in the response.
     pub(crate) fn post_announce_success(self: &Arc<Self>, tid: TorrentId, out: &AnnounceOutcome) {
-        self.bandwidth.on_announce_success(
+        self.bandwidth.on_swarm_counts(
             tid,
             out.seeders.unwrap_or(0) as i64,
             out.leechers.unwrap_or(0) as i64,
@@ -2402,6 +2402,33 @@ peer_id.prefix = "-qB5990-"
             let raw = scraped(2).unwrap();
             assert!(regex::Regex::new(&line).unwrap().is_match(&raw), "{raw}");
         }
+    }
+
+    /// The announce ignores `files`, so only the scrape learns of the leechers.
+    #[tokio::test]
+    async fn scraped_leechers_allow_uploads() {
+        const BODY: &str = "d5:filesd20:\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\
+            \x01\x01\x01\x01\x01\x01\x01\x01\x01\x01d8:completei3e10:incompletei12eee\
+            8:intervali1800e5:peers0:e";
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        pin(&engine, "transmission@4.1.5").await;
+        let id = add(&engine, 1, &recording_tracker(BODY).0).await;
+        let count = || engine.export_torrent(id).unwrap().runtime.announce_count;
+        until("started", || count() == 1).await;
+        engine.torrents.get(&id).unwrap().with_state(|s| {
+            s.scrape = Default::default();
+            s.scrape.after_announce(0, false);
+        });
+        engine.send_due_scrapes();
+        until("uploading", || engine.bandwidth.upload_speed_for(id) > 0).await;
+
+        // An announce without the counts does not undo that.
+        let none = AnnounceEvent::None;
+        let failed = engine
+            .announce_torrents(&[id], none, Default::default())
+            .await;
+        assert!(failed.is_empty());
+        assert!(engine.bandwidth.upload_speed_for(id) > 0);
     }
 
     /// The recording server is the proxy here: the tracker's name does not exist, so announces

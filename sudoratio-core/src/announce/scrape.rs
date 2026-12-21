@@ -174,8 +174,8 @@ impl Engine {
             let Some(e) = self.torrents.get(id) else {
                 continue;
             };
-            e.with_state(|s| match &result {
-                _ if !s.same_identity(*session, client) => {}
+            let counts = e.with_state(|s| match &result {
+                _ if !s.same_identity(*session, client) => None,
                 Ok(response) => {
                     s.scrape.min_interval = response.min_interval;
                     s.scrape.done(now);
@@ -185,9 +185,22 @@ impl Engine {
                         s.last_leechers = leechers;
                         s.note_leechers(leechers);
                     }
+                    Some((s.last_seeders.unwrap_or(0), s.last_leechers.unwrap_or(0)))
                 }
-                Err(_) => s.scrape.failed(now),
+                Err(_) => {
+                    s.scrape.failed(now);
+                    None
+                }
             });
+            drop(e);
+            if let Some((seeders, leechers)) = counts {
+                self.bandwidth.on_swarm_counts(
+                    *id,
+                    seeders.into(),
+                    leechers.into(),
+                    &self.torrents,
+                );
+            }
         }
     }
 

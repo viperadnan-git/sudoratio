@@ -118,12 +118,12 @@ Totals come from a small random model, not from measured traffic.
 
 | Step | When | What happens |
 | --- | --- | --- |
-| 1. Sample | At the start, after each successful announce, when a download completes, and when the preset's speeds change | Picks a speed at random from the preset's range |
+| 1. Sample | At the start, after each successful announce or scrape, when a download completes, and when the preset's speeds change | Picks a speed at random from the preset's range |
 | 2. Vary | Every tick (5 seconds by default) | Moves that speed up or down by 1–10%, staying inside the range |
 | 3. Gate | Every tick | Sets upload to 0 without leechers, and download to 0 without seeders |
 | 4. Add | Every tick | Adds speed × tick length to the torrent's totals |
 
-Leecher and seeder counts come from the tracker's last announce or scrape response. A missing count is treated as zero.
+Leecher and seeder counts come from the tracker's last announce or scrape response. A missing count is treated as zero, except for clients that scrape, which keep the last one.
 
 **Starting point.** A torrent begins as a complete seeder (`left=0`, `downloaded=0`) unless you add it with `download_before_seed`.
 
