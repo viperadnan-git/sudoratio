@@ -550,7 +550,7 @@ impl Engine {
 
     /// Register a user client doc and save it to `<data_dir>/clients/<client>.toml`. Every version
     /// becomes `client@version`, replacing the user's earlier versions of that client.
-    pub async fn register_user_client_doc(
+    async fn register_user_client_doc(
         self: &Arc<Self>,
         toml_str: &str,
     ) -> anyhow::Result<Vec<ClientProfileId>> {
@@ -563,11 +563,12 @@ impl Engine {
     async fn store_client_doc(&self, toml_str: &str) -> anyhow::Result<Vec<ClientProfileId>> {
         let client = profile::parse_client_doc(toml_str)?.client;
         crate::profile_store::validate_client(&client)?;
-        let ids = self.insert_client_doc(toml_str, false, false)?;
+        let specs = self.resolve_client_doc(toml_str, false, false)?;
+        // Saved first: if that fails, the versions in use stay as they are.
         if let Some(dir) = self.data_dir.clone() {
             crate::profile_store::save(&dir, &client, toml_str).await?;
         }
-        Ok(ids)
+        Ok(self.replace_versions(&client, toml_str, specs, false))
     }
 
     /// Save a new client. Its name must be free.
@@ -712,7 +713,8 @@ impl Engine {
     ) -> anyhow::Result<()> {
         let _guard = self.client_edits.lock().await;
         let source = self.source_of_own_version(client, version)?;
-        match profile::edit::remove_version(&source, version)? {
+        let rest = profile::edit::remove_version(&source, version)?;
+        match rest.filter(|toml| self.has_own_versions(toml)) {
             Some(toml) => {
                 let stored = self.store_client_doc(&toml).await;
                 if stored.is_ok() {
@@ -723,14 +725,30 @@ impl Engine {
                 stored?;
             }
             None => {
-                self.remove_user_client_doc(client).await?;
+                self.remove_client_file(client).await?;
             }
         }
         Ok(())
     }
 
+    /// Whether a client file has versions that are not built in.
+    fn has_own_versions(&self, toml: &str) -> bool {
+        profile::parse_client_doc(toml).is_ok_and(|doc| {
+            doc.versions.keys().any(|v| {
+                let id = ClientProfileId::new(&doc.client, v);
+                self.profiles.get(&id).is_none_or(|r| !r.bundled)
+            })
+        })
+    }
+
     /// Remove a user client doc and its file, and unpin whatever used one of its versions.
     pub async fn remove_user_client_doc(self: &Arc<Self>, client: &str) -> anyhow::Result<()> {
+        let _guard = self.client_edits.lock().await;
+        self.remove_client_file(client).await
+    }
+
+    /// The caller must hold `client_edits`.
+    async fn remove_client_file(self: &Arc<Self>, client: &str) -> anyhow::Result<()> {
         let removed = self.remove_client(client);
         let file_deleted = match self.data_dir.clone() {
             Some(dir) => crate::profile_store::delete(&dir, client)
@@ -815,18 +833,26 @@ impl Engine {
         self.insert_client_doc(toml_str, true, false)
     }
 
-    /// With `skip_invalid`, variants that are already bundled or do not resolve are skipped
-    /// with a warning instead of rejecting the whole doc.
     fn insert_client_doc(
         &self,
         toml_str: &str,
         bundled: bool,
         skip_invalid: bool,
     ) -> Result<Vec<ClientProfileId>, SudoratioError> {
-        let doc = profile::parse_client_doc(toml_str)?;
-        let client_name: Arc<str> = Arc::from(doc.client.as_str());
-        let source: Arc<str> = Arc::from(toml_str);
+        let client = profile::parse_client_doc(toml_str)?.client;
+        let specs = self.resolve_client_doc(toml_str, bundled, skip_invalid)?;
+        Ok(self.replace_versions(&client, toml_str, specs, bundled))
+    }
 
+    /// The versions of a client file, without those that are built in by now. With
+    /// `skip_invalid`, those that do not resolve are skipped too, instead of rejecting the file.
+    fn resolve_client_doc(
+        &self,
+        toml_str: &str,
+        bundled: bool,
+        skip_invalid: bool,
+    ) -> Result<Vec<ClientProfileSpec>, SudoratioError> {
+        let doc = profile::parse_client_doc(toml_str)?;
         let built_in = match self.source_layer(&doc.client, true) {
             Some(source) if !bundled => Some(profile::parse_client_doc(&source)?),
             _ => None,
@@ -836,14 +862,11 @@ impl Engine {
             let taken = built_in
                 .as_ref()
                 .is_some_and(|b| b.versions.contains_key(version));
-            let spec = if taken {
-                Err(SudoratioError::ClientProfileParse(format!(
-                    "Version {version} is already built in. Change the version number"
-                )))
-            } else {
-                doc.resolve(version, built_in.as_ref())
-            };
-            match spec {
+            if taken {
+                tracing::warn!(client = %doc.client, %version, "skipping client version: already built in");
+                continue;
+            }
+            match doc.resolve(version, built_in.as_ref()) {
                 Ok(spec) => specs.push(spec),
                 Err(e) if skip_invalid => tracing::warn!(error = %e, "skipping client version"),
                 Err(e) => return Err(e),
@@ -855,6 +878,18 @@ impl Engine {
                 doc.client
             )));
         }
+        Ok(specs)
+    }
+
+    fn replace_versions(
+        &self,
+        client: &str,
+        toml_str: &str,
+        specs: Vec<ClientProfileSpec>,
+        bundled: bool,
+    ) -> Vec<ClientProfileId> {
+        let client_name: Arc<str> = Arc::from(client);
+        let source: Arc<str> = Arc::from(toml_str);
 
         // Drop prior variants for this client at the same mutability layer (bundled→bundled,
         // user→user). Bundled and user variants of the same client coexist (extension model).
@@ -885,13 +920,12 @@ impl Engine {
             ids.push(id);
         }
         tracing::info!(
-            client = %doc.client,
+            %client,
             variants = ids.len(),
             bundled,
-            extension = built_in.is_some(),
             "registered client doc"
         );
-        Ok(ids)
+        ids
     }
 
     /// Remove every **user** variant of a client (extension docs and standalone user docs).
@@ -1920,7 +1954,48 @@ peer_id.prefix = "-qB5990-"
         let bundled = |id: &str| engine.profiles.get(&id.into()).map(|r| r.bundled);
         assert_eq!(bundled("qbittorrent@5.3.1"), Some(true));
         assert_eq!(bundled("qbittorrent@5.9.9"), Some(false));
-        assert!(engine.register_user_client_doc(EXT).await.is_err());
+
+        // It doesn't get in the way of the other versions.
+        let settings = "inherits = \"5.2.3\"\nuser_agent = \"a\"\npeer_id.prefix = \"-A-\"";
+        let save = |old, v| engine.save_client_version("qbittorrent", old, v, settings);
+        save(Some("5.9.9"), "5.9.9").await.unwrap();
+        save(None, "6").await.unwrap();
+        for v in ["6", "5.9.9"] {
+            let deleted = engine.delete_client_version("qbittorrent", v).await;
+            deleted.unwrap();
+        }
+        assert!(!dir.path().join("clients/qbittorrent.toml").exists());
+        assert_eq!(bundled("qbittorrent@5.3.1"), Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_changes_nothing() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        let save = |old, v| engine.save_client_version("deluge", old, v, MINE);
+        save(None, "mine").await.unwrap();
+        pin(&engine, "deluge@mine").await;
+        // A file in place of the directory makes every write fail.
+        std::fs::remove_dir_all(dir.path().join("clients")).unwrap();
+        std::fs::write(dir.path().join("clients"), "").unwrap();
+        assert!(save(Some("mine"), "mine2").await.is_err());
+        assert!(save(None, "other").await.is_err());
+        let has = |id| engine.has_client(id);
+        assert!(has("deluge@mine") && !has("deluge@mine2") && !has("deluge@other"));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_client_waits_for_other_edits() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let added = engine.save_client_version("deluge", None, "mine", MINE);
+        added.await.unwrap();
+        let editing = engine.client_edits.lock().await;
+        let wait = Duration::from_millis(50);
+        let deleted = tokio::time::timeout(wait, engine.remove_user_client_doc("deluge")).await;
+        assert!(deleted.is_err() && engine.has_client("deluge@mine"));
+        drop(editing);
+        engine.remove_user_client_doc("deluge").await.unwrap();
+        assert!(!engine.has_client("deluge@mine"));
     }
 
     /// The tracker only knows the old identity by the proxy's address.
