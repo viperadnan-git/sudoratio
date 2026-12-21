@@ -162,6 +162,7 @@ impl Engine {
 
         let (
             spec,
+            session,
             info_hash_bytes,
             tracker_idx,
             announce_base,
@@ -175,13 +176,19 @@ impl Engine {
                 .torrents
                 .get(&torrent_id)
                 .ok_or(SudoratioError::TorrentNotFound)?;
-            let spec = {
-                let s = ent.state.lock();
+            let route = self.route(&ent.policy_snapshot());
+            let (spec, session, route) = {
+                let mut s = ent.state.lock();
                 // Its `stopped` went out while this one waited for a permit.
                 if event != AnnounceEvent::Stopped && !s.announced {
                     return Err(SudoratioError::TorrentNotActive);
                 }
-                s.client.clone()
+                let route = match &s.route {
+                    Some(route) if event == AnnounceEvent::Stopped => route.clone(),
+                    _ => route?,
+                };
+                s.route = Some(route.clone());
+                (s.client.clone(), s.session, route)
             };
             let spec = spec.ok_or(SudoratioError::NoActiveClientProfile)?;
             let ih = *ent
@@ -200,8 +207,7 @@ impl Engine {
             let dl = overrides.downloaded.unwrap_or(session_down);
             let le = overrides.left.unwrap_or_else(|| ent.left());
             let tracker_id = ent.state.lock().tracker_ids.get(&base).cloned();
-            let route = self.route(&ent.policy_snapshot())?;
-            (spec, ih, idx, base, tracker_id, up, dl, le, route)
+            (spec, session, ih, idx, base, tracker_id, up, dl, le, route)
         };
         let client = spec.as_ref();
 
@@ -310,8 +316,9 @@ impl Engine {
                         s.last_successful_announce_unix_ms = unix_millis_now();
                         s.last_announce_interval_seconds = p.interval.max(1);
                         s.last_min_interval_seconds = p.min_interval.unwrap_or(0);
+                        let same_identity = s.same_identity(session, client);
                         // One left out later does not cancel it (BEP 3).
-                        if let Some(id) = p.tracker_id {
+                        if let Some(id) = p.tracker_id.filter(|_| same_identity) {
                             s.tracker_ids.insert(announce_base.clone(), id);
                         }
                         if let Some(seeders) = p.seeders {
@@ -321,7 +328,7 @@ impl Engine {
                             s.last_leechers = Some(leechers);
                         }
                         s.note_leechers(p.leechers);
-                        if client.scrape && event != AnnounceEvent::Stopped {
+                        if client.scrape && same_identity && event != AnnounceEvent::Stopped {
                             let has_counts =
                                 p.seeders.is_some() && p.leechers.is_some() && p.has_downloads;
                             s.scrape

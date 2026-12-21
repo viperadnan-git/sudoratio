@@ -20,6 +20,7 @@ pub(crate) fn parse_proxy(url: &str) -> Option<Proxy> {
     valid.then(|| Proxy::all(url).ok()).flatten()
 }
 
+#[derive(Debug)]
 pub(crate) struct Route {
     pub http: Client,
     pub proxied: bool,

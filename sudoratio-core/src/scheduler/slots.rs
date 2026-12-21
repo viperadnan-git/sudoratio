@@ -83,6 +83,7 @@ fn promote_to_active(inner: &Engine, tid: TorrentId, delay: Duration) {
             if ready {
                 s.session_start = totals;
                 s.session = s.session.wrapping_add(1);
+                s.route = None;
                 s.state = active_state;
             }
             ready

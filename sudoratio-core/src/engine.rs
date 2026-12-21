@@ -1892,6 +1892,66 @@ peer_id.prefix = "-qB5990-"
         assert!(engine.register_user_client_doc(EXT).await.is_err());
     }
 
+    /// The tracker only knows the old identity by the proxy's address.
+    #[tokio::test]
+    async fn stopped_goes_through_the_proxy_of_its_session() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let body = "d8:intervali1800e5:peers0:e";
+        let (proxy, proxied) = recording_tracker(body);
+        let (url, direct) = recording_tracker(body);
+        let update = PresetPolicyUpdate {
+            proxy: Some(Some(proxy.trim_end_matches("/announce").into())),
+            ..Default::default()
+        };
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        let updated = engine.update_preset_policy(default, update, false).await;
+        updated.unwrap();
+        let policy = PresetPolicy {
+            client_profile_id: Some("qbittorrent@5.2.3".into()),
+            ..Default::default()
+        };
+        let other =
+            engine.create_preset(Some("other".into()), "o".into(), "#000000".into(), policy);
+        other.await.unwrap();
+        let id = add(&engine, 1, &url).await;
+        until("started", || !proxied.lock().is_empty()).await;
+        let failed = engine.move_torrents_to_preset(&[id], "other").await;
+        assert!(failed.is_empty());
+        until("started again", || !direct.lock().is_empty()).await;
+        assert_eq!(param(&proxied.lock()[1], "event"), "stopped");
+        assert!(direct.lock().iter().all(|r| param(r, "event") != "stopped"));
+    }
+
+    /// Answers to the old client must not reach the new one.
+    #[tokio::test]
+    async fn late_answers_do_not_touch_a_new_identity() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        pin(&engine, "transmission@4.1.5").await;
+        let id = add(&engine, 1, "http://127.0.0.1:1/announce").await;
+        let (session, old) = {
+            let e = engine.torrents.get(&id).unwrap();
+            let s = e.state.lock();
+            (s.session, s.client.clone().unwrap())
+        };
+        let same = |client: &ClientProfileSpec| {
+            let e = engine.torrents.get(&id).unwrap();
+            let s = e.state.lock();
+            s.same_identity(session, client)
+        };
+        assert!(same(&old));
+        engine.torrents.get(&id).unwrap().state.lock().session += 1;
+        assert!(!same(&old));
+        engine.torrents.get(&id).unwrap().state.lock().session = session;
+        let new = engine
+            .profiles
+            .get(&"deluge@2.2.0".into())
+            .unwrap()
+            .spec
+            .clone();
+        engine.torrents.get(&id).unwrap().state.lock().client = Some(new);
+        assert!(!same(&old));
+    }
+
     #[tokio::test]
     async fn unloadable_client_file_can_be_deleted() {
         let dir = data_dir();

@@ -99,7 +99,7 @@ delay = max(interval, min interval) + random(0 … max_announce_jitter) seconds
 
 **Every `started` begins a new session**: the reported `uploaded` and `downloaded` start again from zero, as in real clients. The totals in the UI, the ratio and the stop rules keep counting across sessions.
 
-**A client never changes within a session.** When an active torrent gets another one, because you changed it for the torrent, its preset or the default, moved the torrent, or edited or deleted that client version, it sends `stopped` as the old client and then `started` as the new one, with a new peer ID and key. It keeps its slot meanwhile. When several torrents switch at once, their `started` announces are spread over up to 30 seconds.
+**A client never changes within a session.** When an active torrent gets another one, because you changed it for the torrent, its preset or the default, moved the torrent, or edited or deleted that client version, it sends `stopped` as the old client and then `started` as the new one, with a new peer ID and key. The `stopped` goes through the same [proxy](configuration.md#proxies) as the session's last announce. It keeps its slot meanwhile. When several torrents switch at once, their `started` announces are spread over up to 30 seconds.
 
 ## Scrape
 

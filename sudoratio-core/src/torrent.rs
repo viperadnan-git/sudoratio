@@ -447,6 +447,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use crate::announce::route::Route;
 use crate::announce::scrape::ScrapeTimer;
 use crate::profile::ClientProfileSpec;
 
@@ -509,6 +510,9 @@ pub(crate) struct TorrentMutable {
     pub own_client: Option<String>,
     /// Counts the times it got a slot.
     pub session: u32,
+    /// How this session's last announce went out. Its `stopped` goes the same way, so that a
+    /// new preset's proxy, or none, is not linked to the old identity.
+    pub route: Option<Arc<Route>>,
     /// The `key` of a client that keeps it across restarts.
     pub tracker_key: Option<String>,
     pub scrape: ScrapeTimer,
@@ -520,6 +524,13 @@ impl TorrentMutable {
     /// Queued and free to start.
     pub(crate) fn is_ready(&self) -> bool {
         self.state == TorrentState::Queued && !self.leaving
+    }
+
+    /// Whether trackers still know it as they did when a request of `session` went out as
+    /// `client`. If not, the answer says nothing about the new identity.
+    pub(crate) fn same_identity(&self, session: u32, client: &ClientProfileSpec) -> bool {
+        let same_client = self.client.as_ref().is_some_and(|c| c.looks_like(client));
+        self.session == session && same_client
     }
 
     /// Missing leechers counts as zero.

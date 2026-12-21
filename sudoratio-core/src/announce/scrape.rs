@@ -127,14 +127,14 @@ impl Engine {
     /// Send every scrape that is due, without waiting for the answers.
     pub(crate) fn send_due_scrapes(self: &Arc<Self>) {
         let now = unix_secs_now();
-        let mut groups: HashMap<_, (_, _, Vec<TorrentId>)> = HashMap::new();
+        let mut groups: HashMap<_, (_, _, Vec<(TorrentId, u32)>)> = HashMap::new();
         for e in self.torrents.iter() {
-            let client = {
+            let (client, session) = {
                 let mut s = e.state.lock();
                 if !s.state.is_active() || !s.scrape.take_due(now) {
                     continue;
                 }
-                s.client.clone()
+                (s.client.clone(), s.session)
             };
             let url = e.current_tracker().as_deref().and_then(scrape_url);
             let (Some(url), Some(client)) = (url, client) else {
@@ -143,7 +143,7 @@ impl Engine {
             let policy = e.policy_snapshot();
             let group = (url, Arc::as_ptr(&client), policy.proxy.clone());
             let (_, _, ids) = groups.entry(group).or_insert((client, policy, Vec::new()));
-            ids.push(*e.key());
+            ids.push((*e.key(), session));
         }
         for ((url, _, _), (client, policy, ids)) in groups {
             for ids in ids.chunks(MAX_HASHES) {
@@ -159,7 +159,7 @@ impl Engine {
         url: &str,
         client: &ClientProfileSpec,
         policy: &PresetPolicy,
-        ids: &[TorrentId],
+        ids: &[(TorrentId, u32)],
     ) {
         let _permit = match &self.announce_concurrency {
             Some(sem) => sem.acquire().await.ok(),
@@ -170,11 +170,12 @@ impl Engine {
             tracing::debug!(%error, torrents = ids.len(), "scrape failed");
         }
         let now = unix_secs_now();
-        for id in ids {
+        for (id, session) in ids {
             let Some(e) = self.torrents.get(id) else {
                 continue;
             };
             e.with_state(|s| match &result {
+                _ if !s.same_identity(*session, client) => {}
                 Ok(response) => {
                     s.scrape.min_interval = response.min_interval;
                     s.scrape.done(now);
@@ -195,11 +196,11 @@ impl Engine {
         url: &str,
         client: &ClientProfileSpec,
         policy: &PresetPolicy,
-        ids: &[TorrentId],
+        ids: &[(TorrentId, u32)],
     ) -> Result<ScrapeResponse, SudoratioError> {
         let hashes: Vec<String> = ids
             .iter()
-            .map(|id| format!("info_hash={}", url_encode(&id.0, &client.url_encoding)))
+            .map(|(id, _)| format!("info_hash={}", url_encode(&id.0, &client.url_encoding)))
             .collect();
         let url = join_announce_url(url, &hashes.join("&"));
         let headers = build_request_headers(client);
