@@ -15,7 +15,7 @@ use serde_json::json;
 
 use self::headers::build_request_headers;
 use self::query::{build_announce_query, join_announce_url, AnnounceQueryInput};
-use self::request::send_announce_get;
+use self::request::{request_error, send_announce_get};
 use self::response::{parse_tracker_announce, trace_body_for_bencode_decode_error};
 use crate::scheduler::slots::STOPPED_TIMEOUT;
 use crate::state::Engine;
@@ -273,11 +273,11 @@ impl Engine {
         let body = match resp.bytes().await {
             Ok(b) => b,
             Err(e) => {
-                let err = SudoratioError::AnnounceHttp(e.to_string());
+                let err = request_error(&e);
                 let response = AnnounceResponseTrace {
                     status: status_u16,
                     headers: resp_headers,
-                    body: json!({ "failure_reason": e.to_string() }),
+                    body: json!({ "failure_reason": err.to_string() }),
                 };
                 let trace = make_trace(tracker_idx, event, false, Some(&err), request, response);
                 self.emit_announce_trace(torrent_id, trace);
