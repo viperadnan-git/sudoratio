@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Drawer as DrawerPrimitive } from "vaul";
+import { isOnToast } from "@/components/ui/sonner";
 import { cn } from "@/lib/utils";
 
 /** The drawer around, with `close` unless it can't be dismissed. */
@@ -196,6 +197,7 @@ function DrawerContent({
           className,
         )}
         {...sheetDrag}
+        onPointerDownOutside={(e) => isOnToast(e) && e.preventDefault()}
         onWheel={expand}
         onKeyUp={(e) => e.key === "Tab" && expand(e)}
         {...props}

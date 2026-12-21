@@ -7,10 +7,10 @@ import {
   Pin,
   Plus,
   SlidersHorizontal,
-  TriangleAlert,
 } from "lucide-react";
 
 import { AddTorrentDialog } from "@/components/add-torrent-dialog";
+import { AppToasts } from "@/components/app-toasts";
 import { Logo } from "@/components/logo";
 import { SessionMenu } from "@/components/session-menu";
 import { Button } from "@/components/ui/button";
@@ -91,7 +91,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <SessionMenu />
           </div>
         </div>
-        <OfflineNotice />
       </header>
 
       <main
@@ -138,25 +137,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Button>
         </AddTorrentDialog>
       </div>
+      <AppToasts />
     </div>
-  );
-}
-
-/** Live numbers stop moving without a word when the server goes away. */
-function OfflineNotice() {
-  const { dataUpdatedAt, errorUpdatedAt } = usePresets();
-  if (errorUpdatedAt <= dataUpdatedAt) return null;
-  return (
-    <p
-      role="alert"
-      className="flex items-center justify-center gap-2 px-4 pb-3 text-sm text-pretty"
-    >
-      <TriangleAlert
-        aria-hidden="true"
-        className="size-4 shrink-0 text-destructive"
-      />
-      The server is not responding. Numbers may be out of date.
-    </p>
   );
 }
 

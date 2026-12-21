@@ -50,11 +50,20 @@ export function invalidatePresets(qc: QueryClient) {
   return qc.invalidateQueries({ queryKey: qk.presets });
 }
 
-export function useHealth() {
+/** The server version this tab first saw, which its UI came from. */
+let loadedVersion: string | undefined;
+
+/** Whether the server now runs another version than the one this tab was loaded from. */
+export function useServerUpdated() {
   return useQuery({
     queryKey: qk.health,
-    queryFn: () => api<HealthStatus>("/api/v1/health"),
-    staleTime: 30_000,
+    queryFn: async () => {
+      const health = await api<HealthStatus>("/api/v1/health");
+      loadedVersion ??= health.version;
+      return health;
+    },
+    refetchInterval: 60_000,
+    select: (health) => health.version !== loadedVersion,
   });
 }
 
@@ -125,11 +134,11 @@ export function useStats(presetId?: string | null) {
   });
 }
 
-export function useSystemUsage() {
+export function useSystemUsage(refetchInterval = 5_000) {
   return useQuery({
     queryKey: qk.system,
     queryFn: () => api<SystemUsage>("/api/v1/system"),
-    refetchInterval: 5_000,
+    refetchInterval,
   });
 }
 
