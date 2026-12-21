@@ -17,7 +17,7 @@
 
 ---
 
-sudoratio announces `.torrent` files to their trackers using the request format of a chosen BitTorrent client, and reports **simulated** transfer statistics. It never transfers piece data, so the upload and download totals it reports do not correspond to real traffic. It also completes peer handshakes, inbound and outbound.
+sudoratio announces `.torrent` files to their trackers using the request format of a chosen BitTorrent client, and reports **simulated** transfer statistics. It never transfers piece data, so the upload and download totals it reports do not correspond to real traffic. It also completes peer handshakes, inbound and outbound, in plaintext or with protocol encryption (MSE/PE).
 
 It is built for studying the tracker protocol and for testing how a tracker handles inaccurate client reports. **Use it only with trackers you run or have permission to test.** See the [disclaimer](#disclaimer).
 

@@ -124,7 +124,9 @@ sudoratio accepts peer connections and dials peers returned by the tracker. Both
 2. Read and discard whatever the peer sends.
 3. Close when the peer disconnects, or after 180 seconds.
 
-No other message is ever sent, so it advertises no pieces and serves none.
+No other message is ever sent, so it advertises no pieces and serves none. A peer sees it as connected and idle.
+
+Peers can use [encryption](https://wiki.vuze.com/w/Message_Stream_Encryption) (MSE/PE) or plaintext. Peers it dials are offered encryption first, then a new plaintext connection if that fails. RC4 is preferred to plaintext after the key exchange. This makes it compatible with peers that require encryption; it does not make the traffic secure.
 
 | Limit | Value |
 | --- | --- |
@@ -133,7 +135,7 @@ No other message is ever sent, so it advertises no pieces and serves none.
 | Connection timeout | 5 seconds |
 | Handshake timeout | 8 seconds |
 
-Handshakes for unknown torrents are closed without a reply.
+Handshakes for unknown torrents are closed without a BitTorrent handshake.
 
 ## Running an experiment
 
