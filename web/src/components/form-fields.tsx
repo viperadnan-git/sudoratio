@@ -16,7 +16,10 @@ import {
 } from "@/components/ui/field";
 import { InlineEdit } from "@/components/ui/inline-edit";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select";
 import {
   Popover,
   PopoverContent,
@@ -367,13 +370,13 @@ export function ProxyField() {
             value={proxy.scheme}
             onChange={(e) => set({ ...proxy, scheme: e.currentTarget.value })}
           >
-            <option value="">No proxy</option>
+            <NativeSelectOption value="">No proxy</NativeSelectOption>
             {PROXY_TYPES.filter(
               (t) => !t.local || t.scheme === proxy.scheme,
             ).map((t) => (
-              <option key={t.scheme} value={t.scheme}>
+              <NativeSelectOption key={t.scheme} value={t.scheme}>
                 {t.label}
-              </option>
+              </NativeSelectOption>
             ))}
           </NativeSelect>
         </Field>

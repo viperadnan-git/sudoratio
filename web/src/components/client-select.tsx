@@ -1,4 +1,7 @@
-import { NativeSelect } from "@/components/ui/native-select";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select";
 import { groupByClient } from "@/lib/clients";
 import { useProfiles } from "@/lib/queries";
 import { cn } from "@/lib/utils";
@@ -37,15 +40,17 @@ export function ClientSelect({
         aria-label="Client"
       >
         {!current && value !== null && (
-          <option value={OTHER} disabled>
+          <NativeSelectOption value={OTHER} disabled>
             {value ? `${value} (unavailable)` : "Choose a client"}
-          </option>
+          </NativeSelectOption>
         )}
-        {emptyLabel && <option value="">{emptyLabel}</option>}
+        {emptyLabel && (
+          <NativeSelectOption value="">{emptyLabel}</NativeSelectOption>
+        )}
         {clients.map(({ client, name }) => (
-          <option key={client} value={client}>
+          <NativeSelectOption key={client} value={client}>
             {name}
-          </option>
+          </NativeSelectOption>
         ))}
       </NativeSelect>
       {current && (
@@ -56,9 +61,9 @@ export function ClientSelect({
           aria-label="Version"
         >
           {current.variants.map((p) => (
-            <option key={p.id} value={p.id}>
+            <NativeSelectOption key={p.id} value={p.id}>
               {p.version}
-            </option>
+            </NativeSelectOption>
           ))}
         </NativeSelect>
       )}
