@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::announce::scrape;
 use crate::state::Engine;
 use crate::torrent::{AnnounceEvent, AnnounceQueryOverrides, StopReason, TorrentId, TorrentState};
 
@@ -136,6 +137,9 @@ pub(crate) async fn run_loop(inner: Arc<Engine>) {
     let mut t_bw = tokio::time::interval(Duration::from_millis(bw_ms));
     t_bw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut t_save = tokio::time::interval(SAVE_INTERVAL);
+    let first_scrape = tokio::time::Instant::now() + scrape::until_next_tick();
+    let mut t_scrape = tokio::time::interval_at(first_scrape, scrape::TICK);
+    t_scrape.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         if inner.shutting_down.load(Ordering::SeqCst) {
             break;
@@ -171,6 +175,7 @@ pub(crate) async fn run_loop(inner: Arc<Engine>) {
                 inner.transfer_tick().await;
             }
             _ = t_save.tick() => inner.persist_dirty(),
+            _ = t_scrape.tick() => inner.send_due_scrapes(),
             _ = orchestrator_wait(&inner, next_deadline) => {}
         }
     }
@@ -220,18 +225,24 @@ async fn handle_announce_error(inner: &Engine, tid: TorrentId, retry_event: Anno
 
 async fn handle_queued_announce(inner: Arc<Engine>, tid: TorrentId, ev: AnnounceEvent) {
     // Stopped while waiting for a permit.
-    if !is_active(&inner, tid) {
+    let Some(session) = inner.torrents.get(&tid).and_then(|e| e.begin_announce()) else {
         return;
-    }
+    };
     let res = inner
         .exec_tracker_announce(tid, ev, &AnnounceQueryOverrides::default())
         .await;
-    if ev == AnnounceEvent::Started && res.is_ok() {
+    let in_session = || {
+        let e = inner.torrents.get(&tid);
+        e.is_some_and(|e| e.in_session(session))
+    };
+    if ev == AnnounceEvent::Started && res.is_ok() && in_session() {
         inner.register_bandwidth_for_torrent(tid);
     }
-    // Stopped while this was in flight.
-    if !is_active(&inner, tid) {
-        inner.bandwidth.unregister_torrent(tid);
+    // Stopped while this was in flight, and maybe started again since.
+    if !in_session() {
+        if !is_active(&inner, tid) {
+            inner.bandwidth.unregister_torrent(tid);
+        }
         return;
     }
     match res {

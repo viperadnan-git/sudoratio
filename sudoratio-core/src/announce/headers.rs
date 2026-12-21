@@ -3,6 +3,8 @@
 
 use crate::profile::ClientProfileSpec;
 
+pub(crate) const HEADER_PLACEHOLDERS: [&str; 3] = ["{java}", "{os}", "{locale}"];
+
 /// POSIX locale (`en_US.UTF-8`) to language tag (`en-US`).
 fn language_tag(lang: &str) -> String {
     match lang.split(['.', '@']).next().unwrap_or_default() {
@@ -31,18 +33,14 @@ pub fn resolve_header_value(value: &str) -> String {
             &language_tag(&std::env::var("LANG").unwrap_or_default()),
         );
     }
-    let re = regex::Regex::new(r"\{[^}]+\}").unwrap();
-    if re.is_match(&v) {
-        return v;
-    }
     v
 }
 
 pub fn build_request_headers(client: &ClientProfileSpec) -> Vec<(String, String)> {
     client
-        .request_headers
+        .headers
         .iter()
-        .map(|h| (h.name.clone(), resolve_header_value(&h.value)))
+        .map(|(name, value)| (name.clone(), resolve_header_value(value)))
         .collect()
 }
 

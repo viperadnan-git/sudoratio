@@ -21,6 +21,14 @@ export const presetPolicySchema = z.object({
   min_swarm_seeders_to_seed: whole(),
   max_announce_jitter: whole(),
   client_profile_id: z.string().nullable(),
+  proxy: z
+    .string()
+    .trim()
+    .regex(
+      /^(https?|socks4a?|socks5h?):\/\/([^/\s@]*@)?(\[[\da-f:.]+\]|[^/\s@:]+)(:\d{1,5})?\/?$/i,
+      "Enter the address, like host:1080",
+    )
+    .nullable(),
 });
 export type PresetPolicy = z.infer<typeof presetPolicySchema>;
 
@@ -36,6 +44,7 @@ export const DEFAULT_POLICY: PresetPolicy = {
   min_swarm_seeders_to_seed: 0,
   max_announce_jitter: 8,
   client_profile_id: null,
+  proxy: null,
 };
 
 /* ─────────────────────────── Preset (form) ───────────────────────── */
@@ -52,6 +61,7 @@ export type PresetForm = z.infer<typeof presetFormSchema>;
 /* ─────────────────────────── EngineConfig ────────────────────────── */
 
 export const configBodySchema = z.object({
+  default_client: z.string(),
   announce_port: whole(1).max(65535, "Enter 65535 or less").nullable(),
   bandwidth_tick_ms: whole(1),
   max_concurrent_announces: whole(),
@@ -63,13 +73,17 @@ export const configBodySchema = z.object({
   http_tracker_pool_idle_timeout_secs: whole().nullable(),
 });
 export type ConfigBody = z.infer<typeof configBodySchema>;
-export type ConfigUpdate = Partial<ConfigBody>;
+/** With `keep_clients`, torrents keep the client they have when the change brings another. */
+interface KeepClients {
+  keep_clients?: boolean;
+}
+export type ConfigUpdate = Partial<ConfigBody> & KeepClients;
 
 /* ─────────────────────── Preset wire payloads ───────────────────── */
 
 export type PresetPolicyUpdate = Partial<PresetPolicy>;
 
-export interface PresetUpdateBody {
+export interface PresetUpdateBody extends KeepClients {
   name?: string;
   color?: string;
   policy?: PresetPolicyUpdate;

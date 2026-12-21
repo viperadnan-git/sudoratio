@@ -1,24 +1,19 @@
-//! Client profile parsing (TOML) and peer-id / tracker-key algorithms.
-//!
-//! Submodules: **schema** (serde TOML), **codec** (URL percent-encoding), **peer_id** / **key**
-//! algorithms, **refresh** (generic [`RefreshOnPolicy`] cache resolver).
+//! Client profiles: **client_doc** reads and resolves the TOML files, **edit** changes one version
+//! of a file, **peer_id** and **key** generate identities, and **refresh** decides how long they last.
 
 pub mod bundled;
 mod client_doc;
 pub(crate) mod codec;
-mod generation;
+pub(crate) mod edit;
 mod key;
 mod peer_id;
 pub(crate) mod refresh;
 pub(crate) mod schema;
 
 pub use bundled::BUNDLED_CLIENTS;
-pub use client_doc::{parse_client_doc, ClientDoc, HeaderPatch, PartialSpec, Variant};
-
-pub use generation::generate_peer_id_once;
-pub use key::{apply_key_case, generate_key_material};
-pub use peer_id::{PeerId, RandomPoolChecksumState, PEER_ID_LEN};
+pub use client_doc::{parse_client_doc, ClientDoc, VersionSettings};
+pub use key::generate_key;
+pub use peer_id::{generate_peer_id, PeerId, PEER_ID_LEN};
 pub use schema::{
-    ClientProfileSpec, KeyAlgorithmSpec, KeyGenerator, PeerAlgorithmSpec, PeerIdGenerator,
-    RefreshOnPolicy, UrlEncoderCfg,
+    Case, ClientProfileSpec, KeyRandom, KeySpec, PeerIdRandom, PeerIdSpec, Renew, UrlEncoding,
 };

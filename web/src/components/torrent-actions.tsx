@@ -1,4 +1,5 @@
 import {
+  Fingerprint,
   ListChecks,
   MoreHorizontal,
   Pause,
@@ -8,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { ChangeClientDialog } from "@/components/change-client-dialog";
 import { PresetPickerDialog } from "@/components/preset-picker-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,7 +40,7 @@ import { useReportedAction } from "@/lib/torrent-action";
 import type { Torrent } from "@/lib/types";
 
 type ConfirmKind = "announce" | "delete";
-type DialogKind = ConfirmKind | "preset";
+type DialogKind = ConfirmKind | "preset" | "client";
 
 /**
  * The dialogs behind the torrent menus. Mounted on first use, so long lists stay cheap.
@@ -83,7 +85,7 @@ function TorrentDialog({
         open={open}
         onOpenChange={(v) => !v && onClose()}
         selectedId={presetId}
-        enforceClientMatch
+        moving={torrents}
         onSelect={async (id) => {
           if (id !== presetId) await run("preset", torrents, { preset_id: id });
           onClose();
@@ -94,6 +96,20 @@ function TorrentDialog({
             ? torrents[0].name
             : `${torrents.length} torrents`
         }
+      />
+    );
+  }
+  if (kind === "client") {
+    return (
+      <ChangeClientDialog
+        torrents={torrents}
+        open={open}
+        pending={isPending}
+        onClose={onClose}
+        onConfirm={async (client) => {
+          await run("client", torrents, { client });
+          onClose();
+        }}
       />
     );
   }
@@ -156,6 +172,10 @@ function MenuItems({
       <Item onSelect={() => onDialog("preset")}>
         <Tag />
         Change preset
+      </Item>
+      <Item onSelect={() => onDialog("client")}>
+        <Fingerprint />
+        Change client
       </Item>
       {onSelect && (
         <Item onSelect={() => onSelect(t.id)}>

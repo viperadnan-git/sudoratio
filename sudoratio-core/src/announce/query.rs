@@ -1,6 +1,6 @@
 //! Build the announce query string by substituting placeholders in the active profile's
 //! `query` template (`{infohash}`, `{peerid}`, `{port}`, `{uploaded}`, `{downloaded}`, `{left}`,
-//! `{numwant}`, `{event}`, `{key}`, `{ip}`, `{ipv6}`).
+//! `{numwant}`, `{event}`, `{key}`, `{trackerid}`, `{ip}`, `{ipv6}`).
 
 use std::net::IpAddr;
 use std::sync::OnceLock;
@@ -8,9 +8,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::error::SudoratioError;
-use crate::profile::codec::{
-    compile_url_encoder_exclusion, url_encode_query_bytes, url_encode_query_component,
-};
+use crate::profile::codec::url_encode;
 use crate::profile::{ClientProfileSpec, PeerId};
 use crate::torrent::{AnnounceEvent, AnnounceRequestParams};
 
@@ -21,6 +19,8 @@ pub struct AnnounceQueryInput<'a> {
     pub info_hash: &'a [u8; 20],
     pub peer_id: &'a PeerId,
     pub tracker_key: Option<&'a str>,
+    /// What this tracker sent as `tracker id`, if anything.
+    pub tracker_id: Option<&'a [u8]>,
     pub params: AnnounceRequestParams,
     pub public_ip: Option<std::net::IpAddr>,
 }
@@ -30,22 +30,13 @@ fn re_amp_dupes() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"&{2,}").expect("AMP_DUPES"))
 }
 
-/// Match `&*<word>={ip}` or `&*<word>={ipv6}` (ASCII word chars only).
-fn re_ip_q() -> &'static Regex {
+/// Match `&*<word>={placeholder}` for the placeholders that can go unfilled.
+fn re_unfilled_q() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{ip(?:v6)?\}").expect("IP_Q_PTRN"))
-}
-
-/// Match `&*<word>={event}`.
-fn re_event_q() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{event\}").expect("EVENT_Q_PTRN"))
-}
-
-/// Bytes that can be sent as they are when a profile does not encode the peer id.
-fn re_ascii() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"[\x21-\x7e]").expect("ASCII"))
+    R.get_or_init(|| {
+        Regex::new(r"(?-u)&*[A-Za-z0-9_]+=\{(?:ip|ipv6|event|trackerid)\}")
+            .expect("UNFILLED_Q_PTRN")
+    })
 }
 
 /// Match `{...}` placeholders (no nested `}` allowed inside).
@@ -75,17 +66,8 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     let params = &input.params;
     let public_ip = input.public_ip;
     let event = params.event;
-    let exclusion = compile_url_encoder_exclusion(&client.url_encoder.encoding_exclusion_pattern)?;
-    let hex_upper = client
-        .url_encoder
-        .encoded_hex_case
-        .eq_ignore_ascii_case("upper");
-    let ih_enc = url_encode_query_bytes(info_hash, &exclusion, hex_upper);
-    let peer_enc = if client.peer_id_generator.should_url_encode {
-        url_encode_query_bytes(peer_id, &exclusion, hex_upper)
-    } else {
-        url_encode_query_bytes(peer_id, re_ascii(), hex_upper)
-    };
+    let ih_enc = url_encode(info_hash, &client.url_encoding);
+    let peer_enc = url_encode(peer_id, &client.url_encoding);
     let numwant = match event {
         AnnounceEvent::Stopped => client.numwant_on_stop,
         _ => client.numwant,
@@ -94,7 +76,7 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     // Collapse runs of `&` (e.g. `&&foo` → `&foo`) before substitution.
     let mut q = re_amp_dupes().replace_all(&client.query, "&").into_owned();
 
-    // Substitution order: infohash, stats, port, numwant, peerid, ip strip, event, key.
+    // Substitution order: infohash, stats, port, numwant, peerid, ip, event, key, tracker ID.
     q = q.replace("{infohash}", &ih_enc);
     q = q.replace("{uploaded}", &params.uploaded.to_string());
     q = q.replace("{downloaded}", &params.downloaded.to_string());
@@ -108,17 +90,13 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
             q = q.replace("{ip}", &a.to_string());
         }
         Some(IpAddr::V6(a)) if q.contains("{ipv6}") => {
-            let enc = url_encode_query_component(&a.to_string(), &exclusion, hex_upper);
+            let enc = url_encode(a.to_string().as_bytes(), &client.url_encoding);
             q = q.replace("{ipv6}", &enc);
         }
         _ => {}
     }
-    q = re_ip_q().replace_all(&q, "").into_owned();
-
     match event {
-        AnnounceEvent::None => {
-            q = re_event_q().replace_all(&q, "").into_owned();
-        }
+        AnnounceEvent::None => {}
         AnnounceEvent::Started => {
             q = q.replace("{event}", "started");
         }
@@ -133,14 +111,16 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     if q.contains("{key}") {
         let Some(k) = tracker_key else {
             return Err(SudoratioError::PlaceholderBuild(
-                "query contains {key} but no keyGenerator".into(),
+                "`query` uses {key}, but `key` is missing".into(),
             ));
         };
-        q = q.replace(
-            "{key}",
-            &url_encode_query_component(k, &exclusion, hex_upper),
-        );
+        q = q.replace("{key}", &url_encode(k.as_bytes(), &client.url_encoding));
     }
+
+    if let Some(id) = input.tracker_id {
+        q = q.replace("{trackerid}", &url_encode(id, &client.url_encoding));
+    }
+    q = re_unfilled_q().replace_all(&q, "").into_owned();
 
     // Strip kv-pairs whose values weren't substituted (e.g. `event={event}` for None) leaves
     // adjacent `&&` runs and possibly a leading/trailing `&`. Re-collapse and trim.
@@ -154,8 +134,7 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
 
     if let Some(m) = re_placeholder().find(&q) {
         return Err(SudoratioError::PlaceholderBuild(format!(
-            "unresolved placeholders in query: {} (at {})",
-            q,
+            "`query` has an unknown placeholder: {}",
             m.as_str()
         )));
     }
@@ -167,44 +146,29 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::*;
-    use crate::profile::schema::{
-        ClientProfileSpec, PeerAlgorithmSpec, PeerIdGenerator, RefreshOnPolicy, UrlEncoderCfg,
-    };
-
-    fn client_spec(
-        query: &str,
-        numwant: i64,
-        numwant_on_stop: i64,
-        encoding_exclusion_pattern: &str,
-        encoded_hex_case: &str,
-        peer_should_encode: bool,
-    ) -> ClientProfileSpec {
-        ClientProfileSpec {
-            id: "test-client".into(),
-            name: None,
-            version: None,
-            query: query.into(),
-            numwant,
-            numwant_on_stop,
-            request_headers: Vec::new(),
-            peer_id_generator: PeerIdGenerator {
-                algorithm: PeerAlgorithmSpec::Regex {
-                    pattern: "-UT1000-[A-Za-z0-9]{12}".into(),
-                },
-                should_url_encode: peer_should_encode,
-                refresh_on: RefreshOnPolicy::Always,
-                refresh_every_secs: None,
-            },
-            url_encoder: UrlEncoderCfg {
-                encoding_exclusion_pattern: encoding_exclusion_pattern.into(),
-                encoded_hex_case: encoded_hex_case.into(),
-            },
-            key_generator: None,
-        }
-    }
+    use crate::profile::{Case, KeyRandom, PeerIdRandom, PeerIdSpec, Renew, UrlEncoding};
 
     fn client_with_query(query: &str) -> ClientProfileSpec {
-        client_spec(query, 50, 0, "[.-]", "lower", true)
+        ClientProfileSpec {
+            id: "test@1".into(),
+            name: "Test".into(),
+            version: "1".into(),
+            query: query.into(),
+            numwant: 10,
+            numwant_on_stop: 50,
+            headers: Vec::new(),
+            peer_id: PeerIdSpec {
+                prefix: b"-UT1000-".into(),
+                random: PeerIdRandom::Alphanumeric,
+                renew: Renew::Never,
+            },
+            key: None,
+            url_encoding: UrlEncoding {
+                unreserved: "-:".into(),
+                hex: Case::Lower,
+            },
+            scrape: false,
+        }
     }
 
     fn run_query(
@@ -218,6 +182,7 @@ mod tests {
             info_hash: &[0u8; 20],
             peer_id: b"-UT1000-abcdefghijkl",
             tracker_key: None,
+            tracker_id: None,
             params: AnnounceRequestParams {
                 port,
                 uploaded: 0,
@@ -247,21 +212,14 @@ mod tests {
 
     #[test]
     fn collapses_repeated_ampersands_and_strips_unfilled_placeholders() {
-        let client = client_spec(
-            "&&uploaded={uploaded}&&&port={port}&&&&left={left}&&&&&",
-            200,
-            0,
-            ".*",
-            "lower",
-            true,
-        );
+        let client = client_with_query("&&uploaded={uploaded}&&&port={port}&&&&left={left}&&&&&");
         let q = run_query(&client, 12345, AnnounceEvent::Started, None).unwrap();
         assert_eq!(q, "uploaded=0&port=12345&left=0");
     }
 
     #[test]
     fn numwant_uses_numwant_on_stop_for_stopped_event() {
-        let client = client_spec("numwant={numwant}", 10, 50, ".*", "lower", true);
+        let client = client_with_query("numwant={numwant}");
         let started = run_query(&client, 1, AnnounceEvent::Started, None).unwrap();
         assert_eq!(started, "numwant=10");
         let stopped = run_query(&client, 1, AnnounceEvent::Stopped, None).unwrap();
@@ -270,7 +228,7 @@ mod tests {
 
     #[test]
     fn ipv4_fills_ip_placeholder_and_strips_ipv6() {
-        let client = client_spec("ipv4={ip}&ipv6={ipv6}", 200, 0, ".*", "lower", true);
+        let client = client_with_query("ipv4={ip}&ipv6={ipv6}");
         let q = run_query(
             &client,
             12,
@@ -286,14 +244,14 @@ mod tests {
         let addr = Ipv6Addr::new(
             0xfd2d, 0x7212, 0x4cd5, 0x2f14, 0xffff, 0xffff, 0xffff, 0xffff,
         );
-        let client = client_spec("ipv4={ip}&ipv6={ipv6}", 200, 0, ".*", "lower", true);
+        let client = client_with_query("ipv4={ip}&ipv6={ipv6}");
         let q = run_query(&client, 12, AnnounceEvent::Started, Some(IpAddr::V6(addr))).unwrap();
         assert_eq!(q, format!("ipv6={addr}"));
     }
 
     #[test]
     fn event_none_yields_empty_query() {
-        let client = client_spec("event={event}", 200, 0, ".*", "lower", true);
+        let client = client_with_query("event={event}");
         let q = run_query(&client, 1, AnnounceEvent::None, None).unwrap();
         assert!(q.is_empty(), "q={q:?}");
     }
@@ -307,5 +265,23 @@ mod tests {
         let q = run_query(&client, 51413, AnnounceEvent::None, Some(IpAddr::V6(addr))).unwrap();
         assert!(q.contains("ipv6="), "q={q}");
         assert!(!q.contains("{ipv6}"));
+    }
+
+    #[test]
+    fn transmission_formats_by_version() {
+        let toml = include_str!("../profile/bundled/files/transmission.toml");
+        let doc = crate::profile::parse_client_doc(toml).unwrap();
+        for version in doc.versions.keys() {
+            let s = doc.resolve(version, None).unwrap();
+            let (case, random) = if version.starts_with(['2', '3']) {
+                (Case::Lower, KeyRandom::HexInt31)
+            } else {
+                (Case::Upper, KeyRandom::Hex8)
+            };
+            let key = s.key.unwrap();
+            assert_eq!((key.case, key.random), (Some(case), random), "{version}");
+            assert_eq!(s.url_encoding.hex, case, "{version}");
+            assert_eq!(url_encode(b"a.b_c~d-(", &s.url_encoding), "a.b_c~d-%28");
+        }
     }
 }

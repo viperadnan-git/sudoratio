@@ -16,10 +16,11 @@ arc-swap = "1.7"
 base64 = "0.23"
 dashmap = "6"
 hex = "0.4"
+num-bigint = "0.5"
 parking_lot = "0.13"
 rand = "0.10"
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "native-tls-no-alpn", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "native-tls-no-alpn", "socks", "system-proxy"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_bencode = "0.2"
@@ -29,6 +30,7 @@ sha1 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "sync", "rt", "macros"] }
 toml = "1"
+toml_edit = "0.25.22"
 tracing = { version = "0.1", features = ["attributes"] }
 
 [dev-dependencies]

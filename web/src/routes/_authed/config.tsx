@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import type { DiffListItem } from "@/components/diff-list";
 import { UnsavedGuard } from "@/components/discard-dialog";
+import { ExistingTorrentsChoice } from "@/components/existing-torrents-choice";
 import { PageHeader } from "@/components/page-header";
 import {
   ChipStrip,
@@ -19,10 +20,18 @@ import { SaveBar } from "@/components/save-bar";
 import { SaveConfirmDialog } from "@/components/save-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardRows } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
+import {
+  clientSwitch,
+  defaultClientSwitch,
+  effectiveClient,
+  labelOf,
+} from "@/lib/clients";
 import { useAppForm } from "@/lib/form-hook";
 import { PRESET_SWATCHES } from "@/lib/preset-colors";
+import { describeProxy } from "@/lib/proxy";
 import {
   configQuery,
   fetchConfigDefaults,
@@ -32,6 +41,7 @@ import {
   useConfig,
   useCreatePreset,
   usePresets,
+  useProfiles,
   useUpdateConfig,
   useUpdatePreset,
 } from "@/lib/queries";
@@ -44,7 +54,11 @@ import {
   type PresetPolicy,
   presetFormSchema,
 } from "@/lib/schemas";
-import type { ConnectivityFamily, Preset } from "@/lib/types";
+import type {
+  ClientProfileSummary,
+  ConnectivityFamily,
+  Preset,
+} from "@/lib/types";
 
 const searchSchema = z.object({
   preset: z.string().optional().catch(undefined),
@@ -296,6 +310,15 @@ function PresetEditorForm({
   const qc = useQueryClient();
   const [resetting, setResetting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [keepClients, setKeepClients] = useState(false);
+  const { data: profiles } = useProfiles();
+  const clientChange = (policy: PresetPolicy) =>
+    preset &&
+    clientSwitch(
+      effectiveClient(preset, profiles),
+      effectiveClient({ ...preset, policy }, profiles),
+      [preset],
+    );
   const isDraft = mode.kind === "draft";
   const busy = updateMut.isPending || createMut.isPending || resetting;
 
@@ -327,6 +350,7 @@ function PresetEditorForm({
               JSON.stringify(value.policy) !== JSON.stringify(preset.policy)
                 ? value.policy
                 : undefined,
+            keep_clients: keepClients,
           },
         });
         // The server may adjust values, such as a minimum above its maximum.
@@ -358,7 +382,10 @@ function PresetEditorForm({
         e.preventDefault();
         // Enter in a field goes through the same review step as the Save button.
         if (isDraft) form.handleSubmit();
-        else if (form.state.isDirty && form.state.isValid) setConfirmOpen(true);
+        else if (form.state.isDirty && form.state.isValid) {
+          setKeepClients(false);
+          setConfirmOpen(true);
+        }
       }}
     >
       <div className="mb-4 flex flex-col gap-3 sm:flex-row md:px-1 sm:items-center">
@@ -443,7 +470,10 @@ function PresetEditorForm({
         })}
       >
         {({ isValid, isDirty, values }) => {
-          const changes = preset ? buildPresetDiff(preset, values) : [];
+          const change = clientChange(values.policy);
+          const changes = preset
+            ? buildPresetDiff(preset, values, profiles)
+            : [];
           return (
             <>
               {isDraft ? (
@@ -480,7 +510,15 @@ function PresetEditorForm({
                   pending={updateMut.isPending}
                   confirmLabel="Save preset"
                   onConfirm={() => form.handleSubmit()}
-                />
+                >
+                  {change && (
+                    <ExistingTorrentsChoice
+                      change={change}
+                      keep={keepClients}
+                      onChange={setKeepClients}
+                    />
+                  )}
+                </SaveConfirmDialog>
               )}
             </>
           );
@@ -493,13 +531,35 @@ function PresetEditorForm({
 const countChanges = (n: number) =>
   `${n} unsaved ${n === 1 ? "change" : "changes"}`;
 
-function buildPresetDiff(preset: Preset, value: PresetForm): DiffListItem[] {
+function buildPresetDiff(
+  preset: Preset,
+  value: PresetForm,
+  profiles?: ClientProfileSummary[],
+): DiffListItem[] {
+  const clientName = (id: string | null) =>
+    id ? labelOf(id, profiles) : "Default client";
   const items: DiffListItem[] = [];
   if (value.name !== preset.name)
     items.push({ key: "Name", from: preset.name, to: value.name });
   if (value.color.toLowerCase() !== preset.color.toLowerCase())
     items.push({ key: "Colour", from: preset.color, to: value.color });
-  items.push(...diffList(preset.policy, value.policy));
+  const { client_profile_id: client, proxy, ...policy } = value.policy;
+  const old = preset.policy;
+  if (client !== old.client_profile_id)
+    items.push({
+      key: "Client",
+      from: clientName(old.client_profile_id),
+      to: clientName(client),
+    });
+  if (proxy !== old.proxy) {
+    const [from, to] = [describeProxy(old.proxy), describeProxy(proxy)];
+    items.push({
+      key: "Proxy",
+      from,
+      to: from === to ? "New password" : to,
+    });
+  }
+  items.push(...diffList(old, policy));
   return items;
 }
 
@@ -525,12 +585,24 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
   const qc = useQueryClient();
   const [resetting, setResetting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [keepClients, setKeepClients] = useState(false);
+  const { data: profiles } = useProfiles();
+  const { data: presets } = usePresets();
+  const clientChange = (id: string) =>
+    defaultClientSwitch(
+      profiles?.find((p) => p.id === id),
+      presets,
+      profiles,
+    );
 
   const form = useAppForm({
     defaultValues: initial,
     validators: { onChange: configBodySchema },
     onSubmit: async ({ value }) => {
-      const patch = diffConfig(initial, value);
+      const patch = {
+        ...diffConfig(initial, value),
+        keep_clients: keepClients,
+      };
       try {
         const next = await update.mutateAsync(patch);
         form.reset(next);
@@ -561,7 +633,10 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (form.state.isDirty && form.state.isValid) setConfirmOpen(true);
+        if (form.state.isDirty && form.state.isValid) {
+          setKeepClients(false);
+          setConfirmOpen(true);
+        }
       }}
     >
       <UnsavedGuard
@@ -586,6 +661,20 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
         </Button>
       </div>
       <div className="grid items-start gap-4 xl:grid-cols-2">
+        <Card bleed className="py-0 xl:col-span-2">
+          <CardRows className="mb-0 border-t-0">
+            <form.AppField name="default_client">
+              {(field) => (
+                <field.ClientProfileField
+                  label="Default client"
+                  hint="Used by presets and torrents that don’t choose their own."
+                  required
+                />
+              )}
+            </form.AppField>
+          </CardRows>
+        </Card>
+
         <Section
           title="Network"
           description="How this server announces and is reached."
@@ -666,7 +755,15 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
         selector={(s) => ({ isValid: s.isValid, values: s.values })}
       >
         {({ isValid, values }) => {
-          const changes = diffList(initial, values);
+          const { default_client, ...rest } = values;
+          const changes = diffList(initial, rest);
+          if (default_client !== initial.default_client)
+            changes.unshift({
+              key: "Default client",
+              from: labelOf(initial.default_client, profiles),
+              to: labelOf(default_client, profiles),
+            });
+          const change = clientChange(default_client);
           return (
             <>
               <SaveBar
@@ -683,12 +780,20 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
                 open={confirmOpen}
                 onOpenChange={setConfirmOpen}
                 title="Save engine settings?"
-                description="Tracker connection changes take effect on the next announce."
+                description="Applies to every preset, from the next announce."
                 items={changes}
                 pending={update.isPending}
                 confirmLabel="Save settings"
                 onConfirm={() => form.handleSubmit()}
-              />
+              >
+                {change && (
+                  <ExistingTorrentsChoice
+                    change={change}
+                    keep={keepClients}
+                    onChange={setKeepClients}
+                  />
+                )}
+              </SaveConfirmDialog>
             </>
           );
         }}
@@ -790,7 +895,7 @@ function fmtKey(key: string): string {
 
 function diffList<T extends ConfigBody | PresetPolicy>(
   prev: T,
-  next: T,
+  next: Partial<T>,
 ): DiffListItem[] {
   return (Object.keys(next) as (keyof T & string)[])
     .filter((k) => next[k] !== prev[k])

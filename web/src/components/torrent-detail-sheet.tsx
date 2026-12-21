@@ -13,7 +13,7 @@ import { DownloadProgress } from "@/components/download-progress";
 import { NextAnnounce } from "@/components/next-announce";
 import { PresetPill } from "@/components/preset-pill";
 import { RatioBadge } from "@/components/ratio-badge";
-import { TorrentActions } from "@/components/torrent-actions";
+import { TorrentActions, useTorrentDialog } from "@/components/torrent-actions";
 import { TorrentStatusBadge } from "@/components/torrent-status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useLast } from "@/hooks/use-last";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { previousSuccesses, sinceLast } from "@/lib/announces";
+import { labelOf, pinnedClient } from "@/lib/clients";
 import { fmtEta, secondsLeft } from "@/lib/eta";
 import {
   downloadProgress,
@@ -44,7 +45,12 @@ import {
   fmtRelativeTime,
   fmtSpeed,
 } from "@/lib/format";
-import { usePresets, useTorrent, useTorrentAnnounces } from "@/lib/queries";
+import {
+  usePresets,
+  useProfiles,
+  useTorrent,
+  useTorrentAnnounces,
+} from "@/lib/queries";
 import { torrentRatio } from "@/lib/ratio";
 import type { AnnounceTrace, Preset, Torrent } from "@/lib/types";
 
@@ -60,11 +66,10 @@ export function TorrentDetailSheet({ infoHash, onClose }: Props) {
     <Drawer
       autoFocus
       direction={wide ? "right" : "bottom"}
-      handleOnly={wide}
       open={!!infoHash}
       onOpenChange={(v) => !v && onClose()}
     >
-      <DrawerContent>
+      <DrawerContent partial>
         {shown && (
           <TorrentDetail key={shown} infoHash={shown} onClose={onClose} />
         )}
@@ -139,6 +144,7 @@ function TorrentDetail({
           <div className="space-y-7">
             <Goal t={t} preset={preset} />
             <Metrics t={t} />
+            <ClientSection t={t} preset={preset} />
             {t.info_hash && (
               <section>
                 <SectionTitle>Info hash</SectionTitle>
@@ -161,6 +167,38 @@ function TorrentDetail({
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return <h3 className="text-base font-medium">{children}</h3>;
+}
+
+function ClientSection({ t, preset }: { t: Torrent; preset: Preset | null }) {
+  const { data: profiles } = useProfiles();
+  const { setDialog, dialog } = useTorrentDialog([t]);
+  if (!t.client) return null;
+  const own = t.own_client;
+  const missing = own && profiles && !profiles.some((p) => p.id === own);
+  const source = missing
+    ? `Stands in for ${own}, which is unavailable`
+    : own
+      ? "Chosen for this torrent"
+      : pinnedClient(preset ?? undefined, profiles)
+        ? `From the preset ${preset?.name}`
+        : "The default client";
+  return (
+    <section>
+      <SectionTitle>Client</SectionTitle>
+      <div className="mt-2 flex items-center gap-2 rounded-2xl bg-muted py-2 pr-2 pl-4">
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium tabular-nums">
+            {labelOf(t.client, profiles)}
+          </p>
+          <p className="text-xs text-muted-foreground">{source}</p>
+        </div>
+        <Button size="sm" variant="ghost" onClick={() => setDialog("client")}>
+          Change
+        </Button>
+      </div>
+      {dialog}
+    </section>
+  );
 }
 
 /* ───────────────────────────── progress ─────────────────────────── */

@@ -97,7 +97,14 @@ export function useUpdateConfig() {
   return useMutation({
     mutationFn: (patch: ConfigUpdate) =>
       api<ConfigBody>("/api/v1/config", { method: "PATCH", body: patch }),
-    onSuccess: (data) => qc.setQueryData(qk.config, data),
+    onSuccess: (data, patch) => {
+      qc.setQueryData(qk.config, data);
+      if (patch.default_client) {
+        qc.invalidateQueries({ queryKey: qk.profiles });
+        invalidatePresets(qc);
+        invalidateTorrents(qc);
+      }
+    },
   });
 }
 
@@ -239,10 +246,13 @@ export function useAddTorrent() {
       file,
       downloadBeforeSeed,
       presetId,
+      client,
     }: {
       file: File | Blob;
       downloadBeforeSeed: boolean;
       presetId?: string;
+      /** `client@version`, or null to follow the preset. */
+      client: string | null;
     }) => {
       const form = new FormData();
       form.append(
@@ -255,6 +265,7 @@ export function useAddTorrent() {
         downloadBeforeSeed ? "true" : "false",
       );
       if (presetId) form.append("preset_id", presetId);
+      if (client) form.append("client", client);
       return api<{ info_hash: string }>("/api/v1/torrents", {
         method: "POST",
         body: form,
@@ -265,7 +276,7 @@ export function useAddTorrent() {
 }
 
 export type TorrentAction =
-  "pause" | "resume" | "delete" | "announce" | "preset";
+  "pause" | "resume" | "delete" | "announce" | "preset" | "client";
 
 export function useTorrentAction() {
   const qc = useQueryClient();
@@ -283,7 +294,10 @@ export function useTorrentAction() {
         method: "POST",
         body: { info_hashes: infoHashes, ...params },
       }),
-    onSuccess: () => invalidateTorrents(qc),
+    onSuccess: () => {
+      invalidatePresets(qc);
+      invalidateTorrents(qc);
+    },
   });
 }
 
@@ -352,58 +366,89 @@ export function useProfiles() {
   });
 }
 
-export interface RegisterClientResponse {
-  client: string;
-  ids: string[];
+const clientPath = (client: string) =>
+  `/api/v1/clients/${encodeURIComponent(client)}`;
+const versionPath = (client: string, version: string) =>
+  `${clientPath(client)}/versions/${encodeURIComponent(version)}`;
+
+export interface ClientVersion {
+  version: string;
+  /** TOML of the version, without its header. */
+  settings: string;
 }
 
-export function useRegisterClient() {
+export type ClientChange =
+  | { type: "create"; toml: string }
+  | { type: "replace"; client: string; toml: string }
+  | { type: "delete"; client: string }
+  | { type: "addVersion"; client: string; body: ClientVersion }
+  | {
+      type: "updateVersion";
+      client: string;
+      version: string;
+      body: ClientVersion;
+    }
+  | { type: "deleteVersion"; client: string; version: string };
+
+function sendClientChange(c: ClientChange) {
+  switch (c.type) {
+    case "create":
+      return api("/api/v1/clients", { method: "POST", body: { toml: c.toml } });
+    case "replace":
+      return api(clientPath(c.client), {
+        method: "PUT",
+        body: { toml: c.toml },
+      });
+    case "delete":
+      return api(clientPath(c.client), { method: "DELETE" });
+    case "addVersion":
+      return api(`${clientPath(c.client)}/versions`, {
+        method: "POST",
+        body: c.body,
+      });
+    case "updateVersion":
+      return api(versionPath(c.client, c.version), {
+        method: "PUT",
+        body: c.body,
+      });
+    case "deleteVersion":
+      return api(versionPath(c.client, c.version), { method: "DELETE" });
+  }
+}
+
+export function useChangeClient() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (toml: string) =>
-      api<RegisterClientResponse>("/api/v1/clients", {
-        method: "POST",
-        body: { toml },
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.profiles }),
+    mutationFn: sendClientChange,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.profiles });
+      qc.invalidateQueries({ queryKey: ["clients"] });
+      // Whatever uses a version follows a new number and drops a deleted one.
+      qc.invalidateQueries({ queryKey: qk.config });
+      invalidatePresets(qc);
+      invalidateTorrents(qc);
+    },
   });
 }
 
-export function useActivateVariant() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) =>
-      api(`/api/v1/clients/variants/${encodeURIComponent(id)}/activate`, {
-        method: "POST",
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.profiles }),
-  });
-}
+export const fetchClientVersion = (client: string, version: string) =>
+  api<
+    ClientVersion & {
+      /** Settings for a new version that inherits from this one. */
+      starter: string;
+    }
+  >(versionPath(client, version));
 
 export interface ClientSource {
   client: string;
-  editable: boolean;
   toml: string;
 }
 
 export const clientSourceQuery = (client: string) =>
   queryOptions({
     queryKey: ["clients", client, "source"],
-    queryFn: () =>
-      api<ClientSource>(`/api/v1/clients/${encodeURIComponent(client)}/source`),
-    staleTime: 60_000,
+    queryFn: () => api<ClientSource>(`${clientPath(client)}/source`),
   });
 
 export const useClientSource = (client: string | null) =>
   useQuery({ ...clientSourceQuery(client ?? ""), enabled: !!client });
-
-export function useDeleteClient() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (client: string) =>
-      api(`/api/v1/clients/${encodeURIComponent(client)}`, {
-        method: "DELETE",
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.profiles }),
-  });
-}

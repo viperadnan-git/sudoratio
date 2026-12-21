@@ -18,7 +18,7 @@ cargo test --workspace --locked
 cd web && bun run check && bun run tsc --noEmit && bun run test && bun run build
 
 # One test, by name substring
-cargo test -p sudoratio-core random_pool_with_checksum_known_vectors
+cargo test -p sudoratio-core checksum_known_vectors
 ```
 
 - Use `bun` for everything in `web/`. `bun run check --write` fixes formatting and import order. Frontend tests cover the helpers in `web/src/lib` only.
@@ -31,7 +31,7 @@ cargo test -p sudoratio-core random_pool_with_checksum_known_vectors
 | What the project does, and releasing | [README.md](README.md) |
 | Structure, announce flow, presets, client profiles, storage | [docs/architecture.md](docs/architecture.md) |
 | Announce and handshake rules | [docs/protocol.md](docs/protocol.md) |
-| Flags, environment variables and preset settings | [docs/configuration.md](docs/configuration.md) |
+| Flags, environment variables, preset settings and client files | [docs/configuration.md](docs/configuration.md) |
 | HTTP API | [docs/api.md](docs/api.md) |
 
 Put reference material in those files and link to it. Keep only commands and rules here.
@@ -41,10 +41,11 @@ Put reference material in those files and link to it. Keep only commands and rul
 - Keep `sudoratio-core` usable without the server.
 - Call `persist_dirty` after an engine mutation; otherwise it is saved up to a minute later.
 - Change torrent state only through `scheduler/slots.rs`.
-- Read preset profile pins through `Engine::usable_pin`.
+- Read preset profile pins through `Engine::usable_pin`. Announce with the client in the torrent's state, and call `Engine::switch_clients` after a change that can give torrents another one.
 - A SQLite schema change needs its own upgrade step. New `PresetPolicy` fields need `#[serde(default)]`.
-- To support a new client version, append a variant and keep the existing ones.
-- Never remove a base field from a bundled client. Users' own variants inherit it.
+- To support a new client version, add a `[version."…"]` table that inherits from the closest one.
+- Never remove a bundled version, and don't change its behaviour except to correct it. Users' versions can inherit from it.
+- Client file settings stay strict: refuse unknown keys and values, and resolve every setting to a named type.
 - UI components: check shadcn first (`bunx shadcn@latest add <name>` in `web/`), then restyle the installed file in `web/src/components/ui`. Never hand-roll a component shadcn has. Change its `cn` import to `@/lib/utils` and remove the `cn` package it adds.
 - Colours, fonts and surfaces (`panel`, `raised`, `ticks`) live in `web/src/styles.css`. Use them instead of one-off values.
 
@@ -52,6 +53,7 @@ Put reference material in those files and link to it. Keep only commands and rul
 
 - API field: the server route, `web/src/lib/types.ts` or `schemas.ts`, and `docs/api.md`.
 - Flag or environment variable: `cli.rs`, `.env.sample`, `docker-compose.yml` if relevant, and `docs/configuration.md`.
+- Client file setting: `profile/client_doc.rs`, the template in `clients.tsx`, and `docs/configuration.md`.
 - Announce or handshake behaviour: `docs/protocol.md`.
 
 ## Commits

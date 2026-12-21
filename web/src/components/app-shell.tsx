@@ -20,7 +20,7 @@ import {
   NavigationMenuLink,
   NavigationMenuList,
 } from "@/components/ui/navigation-menu";
-import { clientName, effectiveClient, pinnedClient } from "@/lib/clients";
+import { effectiveClient, pinnedClient } from "@/lib/clients";
 import { fmtSpeed } from "@/lib/format";
 import { usePresetSelection } from "@/lib/preset-context";
 import { usePresets, useProfiles, useStats } from "@/lib/queries";
@@ -179,7 +179,7 @@ function HeaderSpeeds() {
 
 /**
  * The client announces go out as. Follows the preset in view: one with its own client
- * gets a pin and its colour and opens its settings; otherwise the plain active client.
+ * gets a pin and its colour and opens its settings; otherwise the default client.
  */
 function ClientChip({ className }: { className?: string }) {
   const { pathname, search } = useLocation();
@@ -204,7 +204,7 @@ function ClientChip({ className }: { className?: string }) {
   );
   const name = (
     <span className="truncate">
-      {clientName(client.client)}{" "}
+      {client.name}{" "}
       <span className="text-muted-foreground tabular-nums">
         {client.version}
       </span>
@@ -216,7 +216,7 @@ function ClientChip({ className }: { className?: string }) {
       <Link
         to="/config"
         search={{ preset: preset.id }}
-        title={`${preset.name} always announces as this client`}
+        title={`Used by ${preset.name} torrents that don’t choose their own`}
         className={cn(chip, "border")}
         style={{
           borderColor: preset.color,
@@ -238,7 +238,7 @@ function ClientChip({ className }: { className?: string }) {
   return (
     <Link
       to="/clients"
-      title="Used by every preset that does not choose its own client"
+      title="Used by presets and torrents that don’t choose their own"
       className={cn(chip, "raised")}
     >
       <Fingerprint
@@ -246,7 +246,7 @@ function ClientChip({ className }: { className?: string }) {
         className="size-4 shrink-0 text-muted-foreground"
       />
       <span className="shrink-0 text-muted-foreground max-[1400px]:sr-only">
-        Active client
+        Default client
       </span>
       {name}
     </Link>

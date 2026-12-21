@@ -17,7 +17,10 @@ pub(crate) struct ParsedAnnounceOk {
     pub min_interval: Option<u32>,
     pub seeders: Option<u32>,
     pub leechers: Option<u32>,
+    /// It said how many completed the torrent.
+    pub has_downloads: bool,
     pub peers: Vec<SocketAddr>,
+    pub tracker_id: Option<Vec<u8>>,
     pub trace_body: JValue,
 }
 
@@ -44,11 +47,11 @@ fn bencode_to_json(v: BValue) -> JValue {
     }
 }
 
-fn dict_get<'a>(map: &'a HashMap<Vec<u8>, BValue>, key: &str) -> Option<&'a BValue> {
+pub(super) fn dict_get<'a>(map: &'a HashMap<Vec<u8>, BValue>, key: &str) -> Option<&'a BValue> {
     map.get(key.as_bytes())
 }
 
-fn as_int(v: &BValue) -> Option<i64> {
+pub(super) fn as_int(v: &BValue) -> Option<i64> {
     if let BValue::Int(i) = v {
         Some(*i)
     } else {
@@ -121,14 +124,13 @@ fn extract_peers(map: &HashMap<Vec<u8>, BValue>) -> Vec<SocketAddr> {
     peers
 }
 
-/// Parse tracker HTTP body once: extract swarm fields used by the engine and capture the full
-/// bencode dict in `trace_body` for API consumers (no fields elided).
-pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, SudoratioError> {
+/// The top-level dictionary of a tracker's answer, or the failure it reports.
+pub(super) fn parse_tracker_dict(body: &[u8]) -> Result<HashMap<Vec<u8>, BValue>, SudoratioError> {
     let v: BValue = serde_bencode::from_bytes(body)
         .map_err(|e| SudoratioError::TrackerBencode(e.to_string()))?;
     let BValue::Dict(map) = v else {
         return Err(SudoratioError::TrackerBencode(
-            "announce response not a dict".into(),
+            "not a bencoded dictionary".into(),
         ));
     };
     if let Some(BValue::Bytes(b)) = dict_get(&map, "failure reason") {
@@ -136,6 +138,13 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
             String::from_utf8_lossy(b).into_owned(),
         ));
     }
+    Ok(map)
+}
+
+/// Parse tracker HTTP body once: extract swarm fields used by the engine and capture the full
+/// bencode dict in `trace_body` for API consumers (no fields elided).
+pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, SudoratioError> {
+    let map = parse_tracker_dict(body)?;
 
     let interval_i = dict_get(&map, "interval")
         .and_then(as_int)
@@ -153,7 +162,12 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
     let leechers = dict_get(&map, "incomplete")
         .and_then(as_int)
         .map(|i| i.max(0) as u32);
+    let has_downloads = dict_get(&map, "downloaded").and_then(as_int).is_some();
     let peers = extract_peers(&map);
+    let tracker_id = match dict_get(&map, "tracker id") {
+        Some(BValue::Bytes(b)) if !b.is_empty() => Some(b.clone()),
+        _ => None,
+    };
 
     let trace_body = bencode_to_json(BValue::Dict(map));
 
@@ -162,7 +176,9 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
         min_interval,
         seeders,
         leechers,
+        has_downloads,
         peers,
+        tracker_id,
         trace_body,
     })
 }

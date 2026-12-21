@@ -4,11 +4,12 @@
 //! the first line of the body. Caches the result for ~90 minutes; falls back to localhost if no
 //! provider is reachable.
 
-use parking_lot::Mutex;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use rand::seq::SliceRandom;
+
+use super::route::Route;
 
 /// Cached address + next refresh time (~90 minutes between refetches).
 #[derive(Debug)]
@@ -63,14 +64,11 @@ pub async fn try_fetch_public_ip(http: &reqwest::Client) -> Option<IpAddr> {
 }
 
 /// Resolve IP for `build_announce_query` when the profile `query` uses `{ip}` or `{ipv6}`.
-pub(crate) async fn resolve_tracker_reported_ip(
-    http: &reqwest::Client,
-    cache: &Mutex<TrackerReportedIpCache>,
-    query: &str,
-) -> Option<IpAddr> {
+pub(crate) async fn resolve_tracker_reported_ip(route: &Route, query: &str) -> Option<IpAddr> {
     if !query.contains("{ip}") && !query.contains("{ipv6}") {
         return None;
     }
+    let cache = &route.public_ip;
     let now = Instant::now();
     {
         let g = cache.lock();
@@ -78,7 +76,7 @@ pub(crate) async fn resolve_tracker_reported_ip(
             return g.ip;
         }
     }
-    let fetched = try_fetch_public_ip(http).await;
+    let fetched = try_fetch_public_ip(&route.lookup).await;
     let mut g = cache.lock();
     let now = Instant::now();
     match fetched {

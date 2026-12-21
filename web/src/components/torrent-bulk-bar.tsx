@@ -1,4 +1,4 @@
-import { Pause, Play, Radio, Tag, Trash2, X } from "lucide-react";
+import { Fingerprint, Pause, Play, Radio, Tag, Trash2, X } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 
 import { useTorrentDialog } from "@/components/torrent-actions";
@@ -47,7 +47,7 @@ export function TorrentBulkBar({
       disabled={!enabled || isPending}
       onClick={onClick}
       className={cn(
-        "h-14 min-w-0 flex-1 flex-col gap-1 rounded-2xl px-1 text-xs md:h-10 md:flex-none md:flex-row md:gap-1.5 md:rounded-full md:px-2 md:text-sm lg:px-3 [&_svg]:size-5 md:[&_svg]:size-4",
+        "h-14 min-w-0 flex-auto flex-col gap-1 rounded-2xl px-0 text-xs md:h-10 md:flex-none md:flex-row md:gap-1.5 md:rounded-full md:px-2 md:text-sm lg:px-3 [&_svg]:size-5 md:[&_svg]:size-4",
         className,
       )}
     >
@@ -109,6 +109,7 @@ export function TorrentBulkBar({
             torrents.some(isActive),
           )}
           {action("Preset", <Tag />, () => setDialog("preset"))}
+          {action("Client", <Fingerprint />, () => setDialog("client"))}
           {action(
             "Delete",
             <Trash2 />,

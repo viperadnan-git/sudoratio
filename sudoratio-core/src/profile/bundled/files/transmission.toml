@@ -1,104 +1,62 @@
 client = "transmission"
-numwant_on_stop = 0
+name = "Transmission"
+
+[version."4.1.5"]
+user_agent = "Transmission/4.1.5"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv4={ip}&ipv6={ipv6}"
 numwant = 80
-query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&ipv6={ipv6}"
-request_headers = [
-    { name = "User-Agent", value = "Transmission/2.82" },
-    { name = "Accept", value = "*/*" },
-    { name = "Accept-Encoding", value = "gzip;q=1.0, deflate, identity" },
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept: */*",
+    "Accept-Encoding: deflate, gzip",
 ]
+peer_id = { prefix = "-TR4150-", random = "transmission_checksum", renew = "never" }
+key = { random = "hex8", case = "upper", renew = "never" }
+url_encoding = { unreserved = "-._~", hex = "upper" }
+scrape = true
 
-[key_generator]
-key_case = "lower"
-refresh_on = "never"
+[version."4.1.1"]
+inherits = "4.1.5"
+user_agent = "Transmission/4.1.1"
+peer_id.prefix = "-TR4110-"
 
-[key_generator.algorithm]
-upper = 2147483647
-type = "digit_range_hex"
-lower = 1
+[version."4.0.5"]
+inherits = "4.1.5"
+user_agent = "Transmission/4.0.5"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}"
+peer_id.prefix = "-TR4050-"
 
-[peer_id_generator]
-should_url_encode = false
-refresh_on = "torrent_volatile"
+[version."3.00"]
+inherits = "4.1.5"
+user_agent = "Transmission/3.00"
+query = "info_hash={infohash}&peer_id={peerid}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&numwant={numwant}&key={key}&compact=1&supportcrypto=1&event={event}&trackerid={trackerid}&ipv6={ipv6}"
+peer_id.prefix = "-TR3000-"
+peer_id.renew = "on_stop"
+key.random = "hex_int31"
+key.case = "lower"
+url_encoding.hex = "lower"
 
-[peer_id_generator.algorithm]
-type = "random_pool_with_checksum"
-base = 36
-characters_pool = "0123456789abcdefghijklmnopqrstuvwxyz"
-
-[url_encoder]
-encoding_exclusion_pattern = "[A-Za-z0-9-]"
-encoded_hex_case = "lower"
-
-[[variant]]
-version = "2.82_14160"
-
-[variant.peer_id_generator.algorithm]
-prefix = "-TR2820-"
-
-[[variant]]
-version = "2.92_14714"
-headers_patch = [
-    { name = "User-Agent", value = "Transmission/2.84+" },
+[version."2.94"]
+inherits = "3.00"
+user_agent = "Transmission/2.94"
+headers = [
+    "User-Agent: {user_agent}",
+    "Accept: */*",
+    "Accept-Encoding: gzip;q=1.0, deflate, identity",
 ]
+peer_id.prefix = "-TR2940-"
 
-[variant.peer_id_generator.algorithm]
-prefix = "-TR284Z-"
+[version."2.93"]
+inherits = "2.94"
+user_agent = "Transmission/2.93"
+peer_id.prefix = "-TR2930-"
 
-[[variant]]
-version = "2.93"
-headers_patch = [
-    { name = "User-Agent", value = "Transmission/2.93" },
-]
+[version."2.92_14714"]
+inherits = "2.94"
+user_agent = "Transmission/2.92"
+peer_id.prefix = "-TR2920-"
 
-[variant.peer_id_generator.algorithm]
-prefix = "-TR2930-"
-
-[[variant]]
-version = "2.94"
-headers_patch = [
-    { name = "User-Agent", value = "Transmission/2.94" },
-]
-
-[variant.peer_id_generator.algorithm]
-prefix = "-TR2940-"
-
-[[variant]]
-version = "3.00"
-headers_patch = [
-    { name = "User-Agent", value = "Transmission/3.00" },
-    { name = "Accept-Encoding", value = "deflate, gzip" },
-]
-
-[variant.peer_id_generator.algorithm]
-prefix = "-TR3000-"
-
-[[variant]]
-version = "4.05"
-headers_patch = [
-    { name = "User-Agent", value = "Transmission/4.05" },
-    { name = "Accept-Encoding", value = "deflate, gzip" },
-]
-
-[variant.peer_id_generator.algorithm]
-prefix = "-TR4050-"
-
-[[variant]]
-version = "4.1.1"
-headers_patch = [
-    { name = "User-Agent", value = "Transmission/4.1.1" },
-    { name = "Accept-Encoding", value = "deflate, gzip" },
-]
-
-[variant.peer_id_generator.algorithm]
-prefix = "-TR4110-"
-
-[[variant]]
-version = "4.1.5"
-headers_patch = [
-    { name = "User-Agent", value = "Transmission/4.1.5" },
-    { name = "Accept-Encoding", value = "deflate, gzip" },
-]
-
-[variant.peer_id_generator.algorithm]
-prefix = "-TR4150-"
+[version."2.82_14160"]
+inherits = "2.94"
+user_agent = "Transmission/2.82"
+peer_id.prefix = "-TR2820-"

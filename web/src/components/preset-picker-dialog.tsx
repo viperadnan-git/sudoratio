@@ -1,6 +1,6 @@
 // Pick a preset when adding or moving a torrent.
 
-import { Check, Lock } from "lucide-react";
+import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,9 +17,10 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item";
-import { effectiveClient } from "@/lib/clients";
+import { clientLabel, effectiveClient } from "@/lib/clients";
 import { fmtSpeed } from "@/lib/format";
 import { usePresets, useProfiles } from "@/lib/queries";
+import type { Torrent } from "@/lib/types";
 
 export function PresetPickerDialog({
   open,
@@ -28,9 +29,7 @@ export function PresetPickerDialog({
   onSelect,
   title = "Move to preset",
   description,
-  /** When true, disable presets whose effective client profile differs from
-   * the currently selected one (cross-client moves are rejected by the engine). */
-  enforceClientMatch = false,
+  moving,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -38,14 +37,12 @@ export function PresetPickerDialog({
   onSelect: (presetId: string) => void;
   title?: string;
   description?: string;
-  enforceClientMatch?: boolean;
+  /** Torrents that move: shows which presets would change their client. */
+  moving?: Torrent[];
 }) {
   const { data: presets, isLoading } = usePresets();
   const { data: profiles } = useProfiles();
   const items = presets ?? [];
-
-  const currentPreset = items.find((p) => p.id === selectedId);
-  const currentClient = effectiveClient(currentPreset, profiles);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -63,21 +60,20 @@ export function PresetPickerDialog({
           )}
           {items.map((p) => {
             const active = p.id === selectedId;
-            const mismatch =
-              enforceClientMatch &&
-              currentPreset != null &&
-              effectiveClient(p, profiles)?.id !== currentClient?.id;
+            const client = effectiveClient(p, profiles);
+            const switches = moving?.some(
+              (t) => !t.own_client && t.client !== client?.id,
+            );
             return (
               <Item
                 key={p.id}
                 asChild
                 variant={active ? "muted" : "default"}
-                className="flex-nowrap text-left -outline-offset-2 enabled:hover:bg-accent disabled:opacity-55"
+                className="flex-nowrap text-left -outline-offset-2 hover:bg-accent"
               >
                 <button
                   type="button"
                   onClick={() => onSelect(p.id)}
-                  disabled={mismatch}
                   aria-pressed={active}
                 >
                   <ItemMedia>
@@ -90,19 +86,18 @@ export function PresetPickerDialog({
                   <ItemContent className="min-w-0 gap-0.5">
                     <ItemTitle>{p.name}</ItemTitle>
                     <ItemDescription>
-                      {mismatch
-                        ? "Uses a different client. Delete and re-add the torrent to switch."
-                        : `${fmtSpeed(p.policy.min_upload_speed * 1000)} – ${fmtSpeed(p.policy.max_upload_speed * 1000)}, ${p.policy.max_active_torrents} ${p.policy.max_active_torrents === 1 ? "slot" : "slots"}`}
+                      {`${fmtSpeed(p.policy.min_upload_speed * 1000)} – ${fmtSpeed(p.policy.max_upload_speed * 1000)}, ${p.policy.max_active_torrents} ${p.policy.max_active_torrents === 1 ? "slot" : "slots"}`}
+                      {client && (
+                        <span className="block">
+                          {switches && "Switches to "}
+                          {clientLabel(client)}
+                        </span>
+                      )}
                     </ItemDescription>
                   </ItemContent>
-                  {mismatch ? (
-                    <Lock
-                      className="size-4 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  ) : active ? (
+                  {active && (
                     <Check className="size-5 shrink-0" aria-hidden="true" />
-                  ) : null}
+                  )}
                 </button>
               </Item>
             );

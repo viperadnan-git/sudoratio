@@ -31,4 +31,6 @@ test("change and average speed since the last announce", () => {
   expect(since(announce(20, 400), prev)).toEqual({ bytes: -600, speed: null });
   expect(since(announce(10, 3000), prev)).toEqual({ bytes: 2000, speed: null });
   expect(since(prev)).toEqual({ bytes: null, speed: null });
+  const started = { ...announce(20, 0), event: "started" } as AnnounceTrace;
+  expect(since(started, prev)).toEqual({ bytes: null, speed: null });
 });

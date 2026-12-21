@@ -8,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use sudoratio_core::{
-    AnnounceEvent, AnnounceQueryOverrides, ApiErrorBody, MetainfoTorrent, SudoratioError,
-    TorrentFailure, TorrentId, TorrentQuery,
+    AnnounceEvent, AnnounceQueryOverrides, ApiErrorBody, SudoratioError, TorrentFailure, TorrentId,
+    TorrentQuery,
 };
 
 use crate::error::{api_error, ApiErrorResponse};
@@ -173,6 +173,23 @@ pub async fn assign_preset(
 }
 
 #[derive(Deserialize)]
+pub struct SetClientBody {
+    pub info_hashes: Targets,
+    /// `null` follows the preset. Leaving it out is an error.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub client: Option<String>,
+}
+
+pub async fn set_client(
+    State(s): State<Arc<AppState>>,
+    Json(body): Json<SetClientBody>,
+) -> Result<Json<ActionResult>, ApiErrorResponse> {
+    let ids = body.info_hashes.ids();
+    let failed = s.core.set_torrents_client(&ids, body.client).await;
+    failed.map(action_result).map_err(api_error)
+}
+
+#[derive(Deserialize)]
 pub struct AnnouncesQuery {
     pub limit: Option<usize>,
     pub before: Option<i64>,
@@ -202,14 +219,11 @@ pub async fn announces(
     Ok(Json(AnnouncesPage { items, total }))
 }
 
-fn parse_metainfo(bytes: &[u8]) -> anyhow::Result<MetainfoTorrent> {
-    sudoratio_core::parse_metainfo(bytes).map_err(|e| anyhow::anyhow!(e))
-}
-
 pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Response {
     let mut file_bytes: Option<Bytes> = None;
     let mut download_before_seed = false;
     let mut preset_id: Option<String> = None;
+    let mut client: Option<String> = None;
 
     loop {
         let field = match multipart.next_field().await {
@@ -239,6 +253,10 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
                     }
                 }
             }
+            Some("client") => match field.text().await {
+                Ok(t) => client = Some(t).filter(|t| !t.is_empty()),
+                Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+            },
             _ => {}
         }
     }
@@ -249,19 +267,16 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
     if bytes.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let mut meta = match parse_metainfo(&bytes) {
+    let mut meta = match sudoratio_core::parse_metainfo(&bytes) {
         Ok(m) => m,
-        Err(e) => {
-            tracing::warn!(error = %e, "metainfo parse failed");
-            return StatusCode::BAD_REQUEST.into_response();
-        }
+        Err(e) => return crate::error::api_error(e).into_response(),
     };
     meta.download_before_seed = download_before_seed;
 
     let info_hash = meta.info_hash.clone();
     match s
         .core
-        .add_torrent_metainfo_with_preset(meta, preset_id.as_deref())
+        .add_torrent_metainfo_with(meta, preset_id.as_deref(), client)
         .await
     {
         Ok(_id) => Json(serde_json::json!({ "info_hash": info_hash })).into_response(),

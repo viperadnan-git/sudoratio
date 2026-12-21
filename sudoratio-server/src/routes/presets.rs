@@ -78,6 +78,9 @@ pub struct UpdateBody {
     pub color: Option<String>,
     #[serde(default)]
     pub policy: Option<PresetPolicyUpdate>,
+    /// Torrents keep the client they have when the policy brings another.
+    #[serde(default)]
+    pub keep_clients: bool,
 }
 
 pub async fn update(
@@ -93,7 +96,7 @@ pub async fn update(
     }
     if let Some(patch) = body.policy {
         s.core
-            .update_preset_policy(&id, patch)
+            .update_preset_policy(&id, patch, body.keep_clients)
             .await
             .map_err(|e| invalid(&e.to_string()))?;
     }
@@ -135,7 +138,7 @@ fn not_found(id: &str) -> ApiErrorResponse {
         StatusCode::NOT_FOUND,
         Json(ApiErrorBody {
             code: "preset_not_found",
-            message: format!("preset {id:?} not found"),
+            message: format!("There is no preset {id:?}"),
         }),
     )
 }

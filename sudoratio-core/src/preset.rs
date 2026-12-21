@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::announce::route::parse_proxy;
 
 pub const DEFAULT_PRESET_ID: &str = "default";
 
@@ -25,6 +27,31 @@ pub struct PresetPolicy {
     /// Client profile variant id (`client@version`). `None` = inherit engine default.
     #[serde(default)]
     pub client_profile_id: Option<String>,
+    /// Proxy URL for tracker requests. `None` = the server's own connection.
+    #[serde(default)]
+    pub proxy: Option<String>,
+}
+
+impl PresetPolicy {
+    fn check_proxy(&mut self) -> Result<(), PresetError> {
+        let proxy = self.proxy.take();
+        self.proxy = proxy
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        match &self.proxy {
+            Some(url) if parse_proxy(url).is_none() => Err(PresetError::InvalidProxy),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Without this, serde reads `null` as "not in the patch".
+pub(crate) fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(d).map(Some)
 }
 
 impl Default for PresetPolicy {
@@ -41,6 +68,7 @@ impl Default for PresetPolicy {
             min_swarm_seeders_to_seed: 0,
             max_announce_jitter: 8,
             client_profile_id: None,
+            proxy: None,
         }
     }
 }
@@ -60,8 +88,10 @@ pub struct PresetPolicyUpdate {
     pub min_swarm_seeders_to_seed: Option<u32>,
     pub max_announce_jitter: Option<u32>,
     /// Outer Option = "field present in patch"; inner = `None` (clear) vs `Some(id)` (set).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub client_profile_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub proxy: Option<Option<String>>,
 }
 
 impl PresetPolicyUpdate {
@@ -83,6 +113,7 @@ impl PresetPolicyUpdate {
         set!(min_swarm_seeders_to_seed);
         set!(max_announce_jitter);
         set!(client_profile_id);
+        set!(proxy);
         if let Some(v) = self.max_active_torrents {
             p.max_active_torrents = v.max(1);
         }
@@ -139,6 +170,9 @@ pub struct PresetRollup {
     pub torrent_count: usize,
     pub active_count: usize,
     pub queued_count: usize,
+    /// Torrents without a client of their own, and how many of them are active.
+    pub follower_count: usize,
+    pub active_follower_count: usize,
     pub upload_speed_bps: u64,
     pub download_speed_bps: u64,
 }
@@ -161,18 +195,22 @@ pub struct PresetRegistry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PresetError {
-    #[error("preset {0:?} not found")]
+    #[error("There is no preset {0:?}")]
     NotFound(String),
-    #[error("preset id {0:?} already exists")]
+    #[error("There is already a preset {0:?}")]
     AlreadyExists(String),
-    #[error("preset id {0:?} is invalid: must match [a-z0-9_-]{{1,32}}")]
+    #[error(
+        "The preset ID {0:?} must be 1 to 32 lowercase letters, digits, hyphens or underscores"
+    )]
     InvalidId(String),
-    #[error("cannot delete the default preset")]
+    #[error("The proxy must be a URL like socks5h://host:1080 or http://user:password@host:8080")]
+    InvalidProxy,
+    #[error("There is no client {0:?}")]
+    UnknownClient(String),
+    #[error("The default preset can't be deleted")]
     DeleteDefault,
-    #[error("preset {0:?} has torrents; specify reassign_to or move them first")]
+    #[error("The preset {0:?} still has torrents. Move them to another preset first")]
     HasTorrents(String),
-    #[error("reassign target uses a different client profile; pick a same-client target or delete the torrents first")]
-    ReassignClientMismatch,
 }
 
 fn now_ms() -> u64 {
@@ -278,8 +316,9 @@ impl PresetRegistry {
         id: Option<String>,
         name: String,
         color: String,
-        policy: PresetPolicy,
+        mut policy: PresetPolicy,
     ) -> Result<Arc<Preset>, PresetError> {
+        policy.check_proxy()?;
         let id = id.unwrap_or_else(|| slugify(&name));
         validate_id(&id)?;
         if self.inner.contains_key(&id) {
@@ -333,6 +372,7 @@ impl PresetRegistry {
             .ok_or_else(|| PresetError::NotFound(id.into()))?;
         let mut next = (*preset.policy.load_full()).clone();
         patch.merge(&mut next);
+        next.check_proxy()?;
         preset.policy.store(Arc::new(next));
         *preset.updated_at_ms.write() = now_ms();
         Ok(preset)
@@ -389,6 +429,29 @@ mod tests {
             r.remove(DEFAULT_PRESET_ID),
             Err(PresetError::DeleteDefault)
         ));
+    }
+
+    #[test]
+    fn null_clears_optional_settings_and_bad_proxies_change_nothing() {
+        let r = PresetRegistry::new();
+        let p = r.ensure_default();
+        let patch = |json: &str| {
+            r.apply_policy(DEFAULT_PRESET_ID, serde_json::from_str(json).unwrap())
+                .map(|_| {
+                    let policy = p.policy.load();
+                    (policy.client_profile_id.clone(), policy.proxy.clone())
+                })
+        };
+        let (client, proxy) = (Some("a@1".to_string()), Some("http://p:1".to_string()));
+        let set = r#"{"client_profile_id": "a@1", "proxy": " http://p:1 "}"#;
+        assert_eq!(patch(set).unwrap(), (client.clone(), proxy.clone()));
+        assert!(patch(r#"{"proxy": "p:1"}"#).is_err());
+        assert_eq!(patch("{}").unwrap(), (client, proxy.clone()));
+        assert_eq!(
+            patch(r#"{"client_profile_id": null}"#).unwrap(),
+            (None, proxy)
+        );
+        assert_eq!(patch(r#"{"proxy": null}"#).unwrap(), (None, None));
     }
 
     #[test]

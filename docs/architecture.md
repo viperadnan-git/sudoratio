@@ -42,13 +42,17 @@ One loop, `scheduler::run_loop`, drives the engine. It sends announces as they f
 
 Every torrent belongs to a preset, which holds its speed limits, slot count, stop rules and optional client profile. The preset and its torrents share one `ArcSwap` policy, so edits apply live.
 
-Moving a torrent between presets that resolve to different clients is rejected, because a real client never changes its peer ID mid-session. A preset pinned to a missing profile keeps its pin and uses the default until the profile is back; `Engine::usable_pin` resolves this.
+A torrent uses its own client, else its preset's, else the default one from the engine settings. A choice whose profile is missing is kept, and the next one stands in until the profile is back; `Engine::chosen_client` resolves this.
+
+Each torrent holds the resolved client of its session, and only `Engine::adopt_client` replaces it, never while the tracker is owed a `stopped`. After any change that can give torrents another client, call `Engine::switch_clients`: it [stops and restarts](protocol.md#announce-timing) the active ones that need it.
 
 ### Client profiles
 
-A client is one TOML file: base fields plus `[[variant]]` blocks merged over them, giving IDs like `qbittorrent@5.3.1`. Bundled files are in `sudoratio-core/src/profile/bundled/files` and registered in `bundled/mod.rs`.
+A client is one TOML file with a `[version."…"]` table per version, giving IDs like `qbittorrent@5.3.1`. A version can inherit from another and then holds only what differs, but always sets its own User-Agent and peer ID prefix. The [client file reference](configuration.md#client-files) lists every setting.
 
-Users can add a file for a bundled client that contains only new variants. These inherit the bundled base fields.
+Bundled files are in `sudoratio-core/src/profile/bundled/files` and registered in `bundled/mod.rs`. A user's file for a bundled client adds versions, which can inherit from the bundled ones.
+
+`ClientDoc::resolve` turns a version into a `ClientProfileSpec`. It refuses unknown settings and values, and builds a query once, so mistakes show when a file is saved and not when it announces.
 
 Peer IDs are exactly 20 raw bytes (`PeerId`), not text, because some clients use bytes above `0x7F`. Announces and handshakes use the same one.
 
@@ -67,7 +71,7 @@ Release builds run the frontend build from `sudoratio-server/build.rs` and embed
 └── clients/*.toml      client profiles you registered
 ```
 
-Under Docker this is the `sudoratio-data` volume. Announce history is kept until its torrent is removed, so the database grows over time.
+Under Docker this is the `sudoratio-data` volume. It keeps the newest 500 announces of each torrent.
 
 There are no SQLite migrations. `SCHEMA_VERSION` only blocks opening a newer database, and `CREATE TABLE IF NOT EXISTS` does not alter an existing table. Preset policies are stored as JSON.
 
@@ -84,8 +88,11 @@ use sudoratio_core::{parse_metainfo, Engine, EngineConfig};
 
 async fn run() -> anyhow::Result<()> {
     // Use None instead of a path to keep everything in memory.
-    let engine = Engine::new(EngineConfig::default(), Some("./data".into())).await?;
-    engine.set_active_profile("qbittorrent@5.3.1".into()).await?;
+    let config = EngineConfig {
+        default_client: "qbittorrent@5.3.1".into(),
+        ..Default::default()
+    };
+    let engine = Engine::new(config, Some("./data".into())).await?;
     engine.start_peer_listener("[::]:51413".parse()?).await?;
 
     let mut announces = engine.subscribe_announces();

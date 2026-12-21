@@ -8,17 +8,17 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use parking_lot::Mutex as PlMutex;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 
-use crate::announce::public_ip::TrackerReportedIpCache;
+use crate::announce::route::Route;
 use crate::bandwidth::BandwidthDispatcher;
-use crate::config::EngineConfig;
+use crate::config::{EngineConfig, DEFAULT_CLIENT};
 use crate::error::SudoratioError;
 use crate::persistence::Persistence;
 use crate::preset::{
     Preset, PresetError, PresetPolicy, PresetPolicyUpdate, PresetRegistry, PresetRollup,
 };
-use crate::profile::{self, ClientDoc, ClientProfileSpec, PeerId, Variant};
+use crate::profile::{self, ClientProfileSpec, PeerId};
 use crate::scheduler;
 use crate::state::{ClientProfileRecord, Engine, SeedingState};
 use crate::torrent::{
@@ -109,8 +109,9 @@ impl Engine {
             let profile = preset.policy.load().client_profile_id.clone();
             tracing::warn!(preset = %preset.id, ?profile, "preset client profile unavailable; using default");
         }
-        if let Err(e) = self.activate_default_profile_or_first().await {
-            tracing::warn!(error = %e, "no client profile activated");
+        let default = &self.config.load().default_client;
+        if !self.has_client(default) {
+            tracing::warn!(client = %default, fallback = DEFAULT_CLIENT, "default client unavailable");
         }
 
         let torrents = {
@@ -126,13 +127,13 @@ impl Engine {
         Ok(())
     }
 
-    /// A preset's pinned profile, if registered. Otherwise the engine default applies; the pin
+    /// A preset's pinned profile, if registered. Otherwise the default client applies; the pin
     /// is kept so it works again once its client doc is repaired.
     pub(crate) fn usable_pin(&self, policy: &PresetPolicy) -> Option<String> {
-        policy.client_profile_id.clone().filter(|id| {
-            self.profiles
-                .contains_key(&ClientProfileId::from(id.as_str()))
-        })
+        policy
+            .client_profile_id
+            .clone()
+            .filter(|id| self.has_client(id))
     }
 
     /// Presets whose pinned profile is not registered.
@@ -145,20 +146,121 @@ impl Engine {
         presets
     }
 
-    /// Try `deluge@2.2.0` first, then any registered profile.
-    async fn activate_default_profile_or_first(&self) -> anyhow::Result<()> {
-        let pref = ClientProfileId::from("deluge@2.2.0");
-        if self.set_active_profile(pref).await.is_ok() {
-            return Ok(());
-        }
-        let rows = self.list_profiles().await;
-        let Some(first) = rows.first() else {
-            anyhow::bail!("no client profile available to activate");
+    fn has_client(&self, id: &str) -> bool {
+        self.profiles.contains_key(&ClientProfileId::from(id))
+    }
+
+    /// The saved default client. The built-in one stands in while its file is broken.
+    pub fn default_client(&self) -> Option<ClientProfileId> {
+        let saved = self.config.load().default_client.clone();
+        let ids = [saved, DEFAULT_CLIENT.to_string()];
+        ids.into_iter()
+            .find(|id| self.has_client(id))
+            .map(ClientProfileId)
+    }
+
+    /// The client a torrent should have: its own, else its preset's, else the default.
+    fn chosen_client(
+        &self,
+        own: Option<&String>,
+        policy: &PresetPolicy,
+    ) -> Option<ClientProfileId> {
+        let own = own.filter(|id| self.has_client(id)).cloned();
+        let chosen = own.or_else(|| self.usable_pin(policy));
+        chosen
+            .map(ClientProfileId)
+            .or_else(|| self.default_client())
+    }
+
+    /// Give the torrent its chosen client, with a new identity. While the tracker is owed a
+    /// `stopped` it keeps the old one: returns true if the caller has to stop it first.
+    pub(crate) fn adopt_client(&self, e: &TorrentEntry) -> bool {
+        let policy = e.policy_snapshot();
+        let mut s = e.state.lock();
+        let chosen = self
+            .chosen_client(s.own_client.as_ref(), &policy)
+            .and_then(|id| self.profiles.get(&id).map(|r| r.spec.clone()));
+        let (Some(old), Some(new)) = (&s.client, &chosen) else {
+            s.client = chosen;
+            return false;
         };
-        self.set_active_profile(ClientProfileId::from(first.id.as_str()))
-            .await
-            .map_err(|e| anyhow::anyhow!("set active profile: {e}"))?;
-        Ok(())
+        if !Arc::ptr_eq(old, new) && !old.looks_like(new) {
+            if s.announced || s.leaving {
+                return s.announced;
+            }
+            if let Some(hash) = &e.info_hash_bytes {
+                self.identities.forget_info_hash(hash);
+            }
+            s.tracker_key = None;
+            s.tracker_ids.clear();
+            s.scrape = Default::default();
+            e.mark_dirty();
+        }
+        s.client = chosen;
+        false
+    }
+
+    /// Call after anything that can change a torrent's client. The active ones that got another
+    /// send `stopped` as the old client, then `started` as the new one.
+    async fn switch_clients(self: &Arc<Self>) {
+        let mut ids: Vec<TorrentId> = self
+            .torrents
+            .iter()
+            .filter(|e| self.adopt_client(e))
+            .map(|e| *e.key())
+            .collect();
+        ids.retain(|&id| scheduler::slots::leave_swarm(self, id, TorrentState::Queued));
+        let inner = self.clone();
+        run_to_end(async move { inner.settle(ids).await }).await;
+    }
+
+    /// The client of every torrent without one of its own.
+    fn followed_clients(&self) -> Vec<(TorrentId, ClientProfileId)> {
+        self.torrents
+            .iter()
+            .filter_map(|e| {
+                let own = e.state.lock().own_client.clone();
+                if own.is_some() {
+                    return None;
+                }
+                let client = self.chosen_client(None, &e.policy_snapshot())?;
+                Some((*e.key(), client))
+            })
+            .collect()
+    }
+
+    /// Make the client a torrent had before a change its own, where the change gave it another.
+    fn keep_clients(&self, before: Vec<(TorrentId, ClientProfileId)>) {
+        for (tid, client) in before {
+            let Some(e) = self.torrents.get(&tid) else {
+                continue;
+            };
+            let now = self.chosen_client(None, &e.policy_snapshot());
+            if now.as_ref() != Some(&client) {
+                e.with_state(|s| {
+                    s.own_client.get_or_insert(client.0);
+                });
+            }
+        }
+    }
+
+    /// Choose a client for these torrents only. `None` lets them follow their preset again.
+    pub async fn set_torrents_client(
+        self: &Arc<Self>,
+        ids: &[TorrentId],
+        client: Option<String>,
+    ) -> Result<Vec<TorrentFailure>, SudoratioError> {
+        if let Some(id) = client.as_ref().filter(|id| !self.has_client(id)) {
+            return Err(SudoratioError::UnknownClientProfile(id.as_str().into()));
+        }
+        let (ids, failed) = self.known(ids);
+        for id in ids {
+            if let Some(e) = self.torrents.get(&id) {
+                e.with_state(|s| s.own_client = client.clone());
+            }
+        }
+        self.switch_clients().await;
+        Ok(failed)
     }
 
     /// Snapshot of the live engine config. Held by `Arc`; cheap to clone.
@@ -185,9 +287,33 @@ impl Engine {
     }
 
     /// Apply a new infra config and persist `config.json`. Per-preset policy lives separately.
-    pub async fn update_config(&self, cfg: EngineConfig) -> anyhow::Result<()> {
-        self.config.store(Arc::new(cfg.clone()));
+    /// With `keep_clients`, a new default client is for new torrents only.
+    pub async fn update_config(
+        self: &Arc<Self>,
+        cfg: EngineConfig,
+        keep_clients: bool,
+    ) -> anyhow::Result<()> {
+        let new_default = cfg.default_client != self.config.load().default_client;
+        if new_default && !self.has_client(&cfg.default_client) {
+            let id = ClientProfileId(cfg.default_client);
+            return Err(SudoratioError::UnknownClientProfile(id).into());
+        }
+        let before = if new_default && keep_clients {
+            self.followed_clients()
+        } else {
+            Vec::new()
+        };
+        let saved = self.store_config(cfg).await;
+        if new_default {
+            self.keep_clients(before);
+            self.switch_clients().await;
+        }
         self.orchestrator_notify.notify_one();
+        saved
+    }
+
+    async fn store_config(&self, cfg: EngineConfig) -> anyhow::Result<()> {
+        self.config.store(Arc::new(cfg.clone()));
         if let Some(dir) = self.data_dir.clone() {
             tokio::task::spawn_blocking(move || {
                 crate::config_io::save(&dir.join("config.json"), &cfg)
@@ -206,6 +332,18 @@ impl Engine {
         self.presets.get(id)
     }
 
+    /// A preset may keep a client that is missing, but not choose one.
+    fn check_new_client(
+        &self,
+        new: Option<&String>,
+        old: Option<&String>,
+    ) -> Result<(), PresetError> {
+        match new.filter(|id| new != old && !self.has_client(id)) {
+            Some(id) => Err(PresetError::UnknownClient(id.clone())),
+            None => Ok(()),
+        }
+    }
+
     pub async fn create_preset(
         &self,
         id: Option<String>,
@@ -213,6 +351,7 @@ impl Engine {
         color: String,
         policy: PresetPolicy,
     ) -> Result<Arc<Preset>, PresetError> {
+        self.check_new_client(policy.client_profile_id.as_ref(), None)?;
         let preset = self.presets.create(id, name, color, policy)?;
         self.persist_preset(&preset);
         Ok(preset)
@@ -269,16 +408,28 @@ impl Engine {
     /// Live-apply a policy patch. All torrents using this preset see the new caps on next
     /// bandwidth tick; if upload/download bounds changed, the bandwidth dispatcher is also
     /// re-synced for those torrents immediately. If `max_active_torrents` decreased, the
-    /// scheduler will demote excess; if it increased, queued torrents may promote.
+    /// scheduler will demote excess; if it increased, queued torrents may promote. With
+    /// `keep_clients`, a new client is for new torrents only.
     pub async fn update_preset_policy(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         patch: PresetPolicyUpdate,
+        keep_clients: bool,
     ) -> Result<Arc<Preset>, PresetError> {
         let prev_policy = self
             .presets
             .get(id)
             .map(|p| (*p.policy.load_full()).clone());
+        if let Some(client) = &patch.client_profile_id {
+            let old = prev_policy.as_ref();
+            let old = old.and_then(|p| p.client_profile_id.as_ref());
+            self.check_new_client(client.as_ref(), old)?;
+        }
+        let before = if keep_clients && patch.client_profile_id.is_some() {
+            self.followed_clients()
+        } else {
+            Vec::new()
+        };
         let preset = self.presets.apply_policy(id, patch)?;
         let new_policy = (*preset.policy.load_full()).clone();
         let bounds_changed = prev_policy.as_ref().is_some_and(|p| {
@@ -302,12 +453,17 @@ impl Engine {
                 self.bandwidth.sync_torrent_to_policy(tid, &self.torrents);
             }
         }
-        if profile_changed {
-            self.forget_preset_identities(id);
+        if prev_policy.is_some_and(|p| p.proxy != new_policy.proxy) {
+            self.drop_unused_routes();
         }
         self.orchestrator_notify.notify_one();
-        scheduler::try_fill_slots(self).await;
         self.persist_preset(&preset);
+        if profile_changed {
+            self.keep_clients(before);
+            self.switch_clients().await;
+        } else {
+            scheduler::try_fill_slots(self).await;
+        }
         Ok(preset)
     }
 
@@ -322,10 +478,9 @@ impl Engine {
             return Err(PresetError::DeleteDefault);
         }
         let target_id = reassign_to.unwrap_or(crate::preset::DEFAULT_PRESET_ID);
-        let target_preset = self
-            .presets
-            .get(target_id)
-            .ok_or_else(|| PresetError::NotFound(target_id.into()))?;
+        if self.presets.get(target_id).is_none() {
+            return Err(PresetError::NotFound(target_id.into()));
+        }
         let affected: Vec<TorrentId> = self
             .torrents
             .iter()
@@ -333,21 +488,11 @@ impl Engine {
             .map(|r| *r.key())
             .collect();
 
-        if !affected.is_empty() {
-            let target_profile = self
-                .effective_profile(&target_preset.policy.load_full())
-                .await;
-            for tid in &affected {
-                if self.resolve_profile_for_torrent(*tid).await != target_profile {
-                    return Err(PresetError::ReassignClientMismatch);
-                }
-            }
-        }
-
         for (tid, e) in self.move_torrents_to_preset(&affected, target_id).await {
             tracing::warn!(torrent_id = %tid, error = %e, "preset reassign failed");
         }
         self.presets.remove(id)?;
+        self.drop_unused_routes();
         let id_owned = id.to_string();
         self.db
             .queue("delete_preset", move |db| db.delete_preset(&id_owned));
@@ -366,7 +511,7 @@ impl Engine {
             let mut failed = Vec::new();
             let mut stopped = Vec::new();
             for id in ids {
-                match scheduler::slots::move_torrent_to_preset(&inner, id, &preset_id).await {
+                match scheduler::slots::move_torrent_to_preset(&inner, id, &preset_id) {
                     Ok(true) => stopped.push(id),
                     Ok(false) => {}
                     Err(e) => failed.push((id, e)),
@@ -379,13 +524,15 @@ impl Engine {
     }
 
     /// Second half of a list action: refill the freed slots, save, then announce the torrents
-    /// that stopped. Those may start again only after that, so fill and save once more.
+    /// that stopped. Those may start again only after that, so fill and save once more. Many of
+    /// them don't start all at once.
     pub(crate) async fn settle(self: &Arc<Self>, stopped: Vec<TorrentId>) {
         scheduler::try_fill_slots(self).await;
         self.persist_dirty();
         if !stopped.is_empty() {
+            let jitter = (stopped.len() as u64 - 1).min(Self::RESTORE_STARTED_JITTER_SECS);
             scheduler::slots::announce_all_stopped(self, stopped).await;
-            scheduler::try_fill_slots(self).await;
+            scheduler::try_fill_slots_with_jitter(self, jitter).await;
             self.persist_dirty();
         }
     }
@@ -401,80 +548,227 @@ impl Engine {
         (known, failed)
     }
 
-    /// Register a **user** client doc. Resolves every `[[variant]]` into a profile id of
-    /// `client@version`. Replaces any existing variants registered for the same client.
-    /// Refuses if the doc's `client` name is bundled. Does NOT persist to disk; use
-    /// [`Self::register_user_client_doc`] for the API write-through.
-    pub async fn register_client(
-        &self,
-        toml_str: &str,
-    ) -> Result<Vec<ClientProfileId>, SudoratioError> {
-        self.insert_client_doc(toml_str, false, false)
-    }
-
-    /// Register a user client doc AND persist it to `<data_dir>/clients/<client>.toml`.
-    pub async fn register_user_client_doc(
-        &self,
+    /// Register a user client doc and save it to `<data_dir>/clients/<client>.toml`. Every version
+    /// becomes `client@version`, replacing the user's earlier versions of that client.
+    async fn register_user_client_doc(
+        self: &Arc<Self>,
         toml_str: &str,
     ) -> anyhow::Result<Vec<ClientProfileId>> {
-        let doc = profile::parse_client_doc(toml_str)
-            .map_err(|e| anyhow::anyhow!("parse client doc: {e}"))?;
-        let client = doc.client.clone();
-        let missing_before = self.presets_with_missing_profile();
-        let ids = self
-            .insert_client_doc(toml_str, false, false)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        // Their pin just became usable, so peer ids from the fallback client must go.
-        for preset in missing_before {
-            if self.usable_pin(&preset.policy.load()).is_some() {
-                self.forget_preset_identities(&preset.id);
-            }
-        }
-        if let Some(dir) = self.data_dir.clone() {
-            crate::profile_store::save(&dir, &client, toml_str).await?;
-        }
+        let ids = self.store_client_doc(toml_str).await?;
+        self.switch_clients().await;
         Ok(ids)
     }
 
-    /// Remove a user client doc AND delete the on-disk file. Cascade-resets every preset
-    /// whose `client_profile_id` pointed to a variant of this client family back to
-    /// `None` (engine default) — Option A.
-    pub async fn remove_user_client_doc(&self, client: &str) -> anyhow::Result<usize> {
-        // Snapshot variant ids being removed BEFORE removing them, so we can find
-        // presets pointing to any of them.
-        let removed_variant_ids: std::collections::HashSet<String> = self
-            .profiles
-            .iter()
-            .filter(|r| r.value().client.as_ref() == client && !r.value().bundled)
-            .map(|r| r.key().0.clone())
-            .collect();
-
-        let removed = self.remove_client(client).await;
-        let file_deleted = match self.data_dir.clone() {
-            Some(dir) => crate::profile_store::delete(&dir, client)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "client file delete failed");
-                    false
-                }),
-            None => false,
-        };
-        let removed = match removed {
-            // The file exists but none of it could be loaded.
-            Err(_) if file_deleted => 0,
-            r => r.map_err(|e| anyhow::anyhow!("{e}"))?,
-        };
-
-        if !removed_variant_ids.is_empty() {
-            self.cascade_reset_preset_profiles(&removed_variant_ids)
-                .await;
+    /// The caller must [`Self::switch_clients`] afterwards.
+    async fn store_client_doc(&self, toml_str: &str) -> anyhow::Result<Vec<ClientProfileId>> {
+        let client = profile::parse_client_doc(toml_str)?.client;
+        crate::profile_store::validate_client(&client)?;
+        let specs = self.resolve_client_doc(toml_str, false, false)?;
+        // Saved first: if that fails, the versions in use stay as they are.
+        if let Some(dir) = self.data_dir.clone() {
+            crate::profile_store::save(&dir, &client, toml_str).await?;
         }
-        Ok(removed)
+        Ok(self.replace_versions(&client, toml_str, specs, false))
     }
 
-    /// Reset every preset whose `client_profile_id` is in `dead_ids` back to `None`.
-    /// Persists each touched preset and invalidates the matching torrents' identity caches.
-    async fn cascade_reset_preset_profiles(&self, dead_ids: &std::collections::HashSet<String>) {
+    /// Save a new client. Its name must be free.
+    pub async fn create_client(
+        self: &Arc<Self>,
+        toml_str: &str,
+    ) -> anyhow::Result<Vec<ClientProfileId>> {
+        let _guard = self.client_edits.lock().await;
+        let client = profile::parse_client_doc(toml_str)?.client;
+        if self.source_layer(&client, true).is_some() {
+            return Err(SudoratioError::ProfileImmutable(ClientProfileId(client)).into());
+        }
+        if self.source_layer(&client, false).is_some() {
+            return Err(SudoratioError::ClientExists(client).into());
+        }
+        self.refuse_unloaded_file(&client)?;
+        self.register_user_client_doc(toml_str).await
+    }
+
+    /// A file that could not be loaded must not be overwritten: it may hold the user's versions.
+    fn refuse_unloaded_file(&self, client: &str) -> Result<(), SudoratioError> {
+        let Some(dir) = &self.data_dir else {
+            return Ok(());
+        };
+        let path = crate::profile_store::path_for(dir, client);
+        if path.exists() {
+            return Err(SudoratioError::ClientProfileParse(format!(
+                "{} exists but could not be loaded. Fix it and restart, or delete it. The server log says what is wrong",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Replace the whole file of a client that is entirely the user's.
+    pub async fn replace_client(
+        self: &Arc<Self>,
+        client: &str,
+        toml_str: &str,
+    ) -> anyhow::Result<Vec<ClientProfileId>> {
+        let _guard = self.client_edits.lock().await;
+        self.own_source(client)?;
+        if profile::parse_client_doc(toml_str)?.client != client {
+            return Err(SudoratioError::ClientProfileParse(format!(
+                "Keep `client = {client:?}`. To use another name, duplicate the client"
+            ))
+            .into());
+        }
+        self.register_user_client_doc(toml_str).await
+    }
+
+    fn own_source(&self, client: &str) -> Result<Arc<str>, SudoratioError> {
+        let id = || ClientProfileId(client.to_string());
+        if self.source_layer(client, true).is_some() {
+            return Err(SudoratioError::ProfileImmutable(id()));
+        }
+        self.source_layer(client, false)
+            .ok_or_else(|| SudoratioError::UnknownClientProfile(id()))
+    }
+
+    /// The user's file that holds `version`, unless it is built in or missing.
+    fn source_of_own_version(
+        &self,
+        client: &str,
+        version: &str,
+    ) -> Result<Arc<str>, SudoratioError> {
+        let id = ClientProfileId::new(client, version);
+        match self.profiles.get(&id).map(|r| r.value().clone()) {
+            Some(r) if r.bundled => Err(SudoratioError::ProfileImmutable(id)),
+            Some(r) => Ok(r.source.clone()),
+            None => Err(SudoratioError::UnknownClientProfile(id)),
+        }
+    }
+
+    /// The settings of a version, as TOML without its header, and settings for a new version
+    /// that inherits from it.
+    pub fn client_version(
+        &self,
+        client: &str,
+        version: &str,
+    ) -> Result<(String, String), SudoratioError> {
+        let id = ClientProfileId::new(client, version);
+        let source = self.profiles.get(&id).map(|r| r.source.clone());
+        let settings = match source {
+            Some(source) => profile::edit::read_version(&source, version)?,
+            None => None,
+        };
+        let settings = settings.ok_or(SudoratioError::UnknownClientProfile(id))?;
+        let starter = profile::edit::inherit_version(version, &settings)?;
+        Ok((settings, starter))
+    }
+
+    /// Add a version to a client, or with `old`, change that version. Whatever uses a
+    /// version follows it to a new number.
+    pub async fn save_client_version(
+        self: &Arc<Self>,
+        client: &str,
+        old: Option<&str>,
+        version: &str,
+        settings: &str,
+    ) -> anyhow::Result<ClientProfileId> {
+        let _guard = self.client_edits.lock().await;
+        let version = version.trim();
+        if version.is_empty() {
+            return Err(SudoratioError::ClientProfileParse("Enter a version".into()).into());
+        }
+        let source = match old {
+            Some(old) => self.source_of_own_version(client, old)?,
+            None => match self.source_layer(client, false) {
+                Some(s) => s,
+                None if self.source_layer(client, true).is_some() => {
+                    self.refuse_unloaded_file(client)?;
+                    format!("client = {client:?}\n").into()
+                }
+                None => {
+                    let id = ClientProfileId(client.to_string());
+                    return Err(SudoratioError::UnknownClientProfile(id).into());
+                }
+            },
+        };
+        let id = ClientProfileId::new(client, version);
+        if old != Some(version) && self.profiles.contains_key(&id) {
+            return Err(SudoratioError::VersionExists(version.into()).into());
+        }
+        let toml = profile::edit::write_version(&source, old, version, settings)?;
+
+        let old_id = old.map(|v| ClientProfileId::new(client, v));
+        let stored = self.store_client_doc(&toml).await;
+        if let (Ok(_), Some(old_id)) = (&stored, old_id) {
+            self.repin(|pin| pin == old_id.0, Some(&id.0)).await;
+        }
+        self.switch_clients().await;
+        stored.map(|_| id)
+    }
+
+    /// Delete one of the user's versions, and the client file with the last one. Presets
+    /// that used it go back to the default client, and torrents to that of their preset.
+    pub async fn delete_client_version(
+        self: &Arc<Self>,
+        client: &str,
+        version: &str,
+    ) -> anyhow::Result<()> {
+        let _guard = self.client_edits.lock().await;
+        let source = self.source_of_own_version(client, version)?;
+        let rest = profile::edit::remove_version(&source, version)?;
+        match rest.filter(|toml| self.has_own_versions(toml)) {
+            Some(toml) => {
+                let stored = self.store_client_doc(&toml).await;
+                if stored.is_ok() {
+                    let id = ClientProfileId::new(client, version);
+                    self.repin(|pin| pin == id.0, None).await;
+                }
+                self.switch_clients().await;
+                stored?;
+            }
+            None => {
+                self.remove_client_file(client).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a client file has versions that are not built in.
+    fn has_own_versions(&self, toml: &str) -> bool {
+        profile::parse_client_doc(toml).is_ok_and(|doc| {
+            doc.versions.keys().any(|v| {
+                let id = ClientProfileId::new(&doc.client, v);
+                self.profiles.get(&id).is_none_or(|r| !r.bundled)
+            })
+        })
+    }
+
+    /// Remove a user client doc and its file, and unpin whatever used one of its versions.
+    pub async fn remove_user_client_doc(self: &Arc<Self>, client: &str) -> anyhow::Result<()> {
+        let _guard = self.client_edits.lock().await;
+        self.remove_client_file(client).await
+    }
+
+    /// The caller must hold `client_edits`.
+    async fn remove_client_file(self: &Arc<Self>, client: &str) -> anyhow::Result<()> {
+        // Deleted first: if that fails, the client stays as it is.
+        let file_deleted = match &self.data_dir {
+            Some(dir) => crate::profile_store::delete(dir, client).await?,
+            None => false,
+        };
+        let removed = match self.remove_client(client) {
+            // The file exists but none of it could be loaded.
+            Err(_) if file_deleted => Vec::new(),
+            r => r?,
+        };
+
+        self.repin(|pin| removed.iter().any(|id| id.0 == pin), None)
+            .await;
+        self.switch_clients().await;
+        Ok(())
+    }
+
+    /// Point the torrents, presets and default client whose pin matches at `to`, or unpin them.
+    /// The caller must [`Self::switch_clients`] afterwards.
+    async fn repin(&self, matches: impl Fn(&str) -> bool, to: Option<&str>) {
         let affected: Vec<String> = self
             .presets
             .list()
@@ -484,7 +778,7 @@ impl Engine {
                     .load()
                     .client_profile_id
                     .as_deref()
-                    .is_some_and(|id| dead_ids.contains(id))
+                    .is_some_and(&matches)
             })
             .map(|p| p.id.clone())
             .collect();
@@ -494,14 +788,24 @@ impl Engine {
                 .apply_policy(
                     &preset_id,
                     PresetPolicyUpdate {
-                        client_profile_id: Some(None),
+                        client_profile_id: Some(to.map(str::to_string)),
                         ..Default::default()
                     },
                 )
-                .map(|preset| {
-                    self.persist_preset(&preset);
-                    self.forget_preset_identities(&preset_id);
-                });
+                .map(|preset| self.persist_preset(&preset));
+        }
+        for e in self.torrents.iter() {
+            let used = e.state.lock().own_client.as_deref().is_some_and(&matches);
+            if used {
+                e.with_state(|s| s.own_client = to.map(str::to_string));
+            }
+        }
+        let mut cfg = (*self.current_config()).clone();
+        if matches(&cfg.default_client) {
+            cfg.default_client = to.unwrap_or(DEFAULT_CLIENT).to_string();
+            if let Err(e) = self.store_config(cfg).await {
+                tracing::warn!(error = %e, "default client not saved");
+            }
         }
     }
 
@@ -524,78 +828,63 @@ impl Engine {
         self.insert_client_doc(toml_str, true, false)
     }
 
-    /// With `skip_invalid`, variants that are already bundled or do not resolve are skipped
-    /// with a warning instead of rejecting the whole doc.
     fn insert_client_doc(
         &self,
         toml_str: &str,
         bundled: bool,
         skip_invalid: bool,
     ) -> Result<Vec<ClientProfileId>, SudoratioError> {
-        let mut doc = profile::parse_client_doc(toml_str)?;
-        let client_name: Arc<str> = Arc::from(doc.client.as_str());
-        let source: Arc<str> = Arc::from(toml_str);
+        let client = profile::parse_client_doc(toml_str)?.client;
+        let specs = self.resolve_client_doc(toml_str, bundled, skip_invalid)?;
+        Ok(self.replace_versions(&client, toml_str, specs, bundled))
+    }
 
-        // For user docs whose client name matches a bundled client, we accept *only*
-        // extension docs (no base fields, only `[[variant]]` blocks) — the variants are
-        // resolved against the bundled doc's base. Full overrides are rejected.
-        let bundled_overlap: Option<Arc<str>> = if !bundled {
-            self.profiles
-                .iter()
-                .find(|r| r.value().client.as_ref() == client_name.as_ref() && r.value().bundled)
-                .map(|r| r.value().source.clone())
-        } else {
-            None
+    /// The versions of a client file, without those that are built in by now. With
+    /// `skip_invalid`, those that do not resolve are skipped too, instead of rejecting the file.
+    fn resolve_client_doc(
+        &self,
+        toml_str: &str,
+        bundled: bool,
+        skip_invalid: bool,
+    ) -> Result<Vec<ClientProfileSpec>, SudoratioError> {
+        let doc = profile::parse_client_doc(toml_str)?;
+        let built_in = match self.source_layer(&doc.client, true) {
+            Some(source) if !bundled => Some(profile::parse_client_doc(&source)?),
+            _ => None,
         };
-
-        let bundled_doc = match bundled_overlap.as_ref() {
-            Some(src) if doc.is_extension() => Some(profile::parse_client_doc(src)?),
-            Some(_) => {
-                return Err(SudoratioError::ProfileImmutable(ClientProfileId(
-                    doc.client.clone(),
-                )))
+        let mut specs: Vec<ClientProfileSpec> = Vec::with_capacity(doc.versions.len());
+        for version in doc.versions.keys() {
+            let taken = built_in
+                .as_ref()
+                .is_some_and(|b| b.versions.contains_key(version));
+            if taken {
+                tracing::warn!(client = %doc.client, %version, "skipping client version: already built in");
+                continue;
             }
-            None => None,
-        };
-        let check = |doc: &ClientDoc| -> Result<Vec<ClientProfileSpec>, SudoratioError> {
-            let specs = match bundled_doc.as_ref() {
-                Some(b) => {
-                    let taken = |v: &&Variant| b.variants.iter().any(|bv| bv.version == v.version);
-                    if let Some(v) = doc.variants.iter().find(taken) {
-                        return Err(SudoratioError::ClientProfileParse(format!(
-                            "client {}: version {} already exists in bundled — use a different version",
-                            doc.client, v.version
-                        )));
-                    }
-                    doc.resolve_with_base(&b.base, b.display_name.as_deref())?
-                }
-                None => doc.resolve()?,
-            };
-            for spec in &specs {
-                profile::generate_peer_id_once(
-                    &spec.peer_id_generator.algorithm,
-                    &PlMutex::new(None),
-                )
-                .map_err(|e| SudoratioError::ClientProfileParse(format!("{}: {e}", spec.id)))?;
-            }
-            Ok(specs)
-        };
-        if skip_invalid {
-            let mut one = doc.clone();
-            doc.variants.retain(|v| {
-                one.variants = vec![v.clone()];
-                check(&one)
-                    .inspect_err(|e| tracing::warn!(error = %e, "skipping client variant"))
-                    .is_ok()
-            });
-            if doc.variants.is_empty() {
-                return Err(SudoratioError::ClientProfileParse(format!(
-                    "client {}: no usable variants",
-                    doc.client
-                )));
+            match doc.resolve(version, built_in.as_ref()) {
+                Ok(spec) => specs.push(spec),
+                Err(e) if skip_invalid => tracing::warn!(error = %e, "skipping client version"),
+                Err(e) => return Err(e),
             }
         }
-        let specs = check(&doc)?;
+        if specs.is_empty() {
+            return Err(SudoratioError::ClientProfileParse(format!(
+                "None of the versions of \"{}\" can be used",
+                doc.client
+            )));
+        }
+        Ok(specs)
+    }
+
+    fn replace_versions(
+        &self,
+        client: &str,
+        toml_str: &str,
+        specs: Vec<ClientProfileSpec>,
+        bundled: bool,
+    ) -> Vec<ClientProfileId> {
+        let client_name: Arc<str> = Arc::from(client);
+        let source: Arc<str> = Arc::from(toml_str);
 
         // Drop prior variants for this client at the same mutability layer (bundled→bundled,
         // user→user). Bundled and user variants of the same client coexist (extension model).
@@ -626,19 +915,17 @@ impl Engine {
             ids.push(id);
         }
         tracing::info!(
-            client = %doc.client,
+            %client,
             variants = ids.len(),
             bundled,
-            extension = bundled_overlap.is_some(),
             "registered client doc"
         );
-        Ok(ids)
+        ids
     }
 
     /// Remove every **user** variant of a client (extension docs and standalone user docs).
     /// Bundled variants stay in place. Errors if the client is bundled-only or unknown.
-    /// If the active variant was user-owned for this client, it's cleared.
-    pub async fn remove_client(&self, client: &str) -> Result<usize, SudoratioError> {
+    fn remove_client(&self, client: &str) -> Result<Vec<ClientProfileId>, SudoratioError> {
         let user_ids: Vec<ClientProfileId> = self
             .profiles
             .iter()
@@ -656,16 +943,10 @@ impl Engine {
                 SudoratioError::UnknownClientProfile(ClientProfileId(client.to_string()))
             });
         }
-        let mut active = self.active_profile.write().await;
-        let active_in_user = active.as_ref().is_some_and(|id| user_ids.contains(id));
         for id in &user_ids {
             self.profiles.remove(id);
         }
-        if active_in_user {
-            *active = None;
-            self.clear_announce_identity_caches();
-        }
-        Ok(user_ids.len())
+        Ok(user_ids)
     }
 
     /// Raw client-doc TOML the variant was registered from. Returns `None` if unknown.
@@ -673,106 +954,34 @@ impl Engine {
         self.profiles.get(id).map(|r| r.source.to_string())
     }
 
-    /// Raw client-doc TOML for a client family. Returns user (extension or standalone) doc
-    /// if registered, otherwise the bundled doc.
+    /// Raw TOML of a client: the built-in file if there is one, otherwise the user's.
     pub fn client_source(&self, client: &str) -> Option<String> {
-        self.client_source_layer(client, /* prefer_user = */ true)
+        self.source_layer(client, true)
+            .or_else(|| self.source_layer(client, false))
+            .map(|s| s.to_string())
     }
 
-    /// Layered source lookup. `prefer_user`: return user doc if it exists, else bundled.
-    /// Pass `false` to explicitly fetch the bundled doc when both layers are registered.
-    pub fn client_source_layer(&self, client: &str, prefer_user: bool) -> Option<String> {
-        let mut user: Option<String> = None;
-        let mut bundled: Option<String> = None;
-        for r in self.profiles.iter() {
-            if r.value().client.as_ref() != client {
-                continue;
-            }
-            let s = r.value().source.to_string();
-            if r.value().bundled {
-                if bundled.is_none() {
-                    bundled = Some(s);
-                }
-            } else if user.is_none() {
-                user = Some(s);
-            }
-            if user.is_some() && bundled.is_some() {
-                break;
-            }
-        }
-        if prefer_user {
-            user.or(bundled)
-        } else {
-            bundled.or(user)
-        }
-    }
-
-    pub async fn set_active_profile(&self, id: ClientProfileId) -> Result<(), SudoratioError> {
-        if !self.profiles.contains_key(&id) {
-            return Err(SudoratioError::UnknownClientProfile(id));
-        }
-        let id_log = id.clone();
-        *self.active_profile.write().await = Some(id);
-        self.clear_announce_identity_caches();
-        tracing::info!(profile_id = %id_log, "set active client profile");
-        Ok(())
-    }
-
-    pub async fn current_active_profile(&self) -> Option<ClientProfileId> {
-        self.active_profile.read().await.clone()
-    }
-
-    /// The profile a preset announces as: its usable pin, else the engine default.
-    pub(crate) async fn effective_profile(&self, policy: &PresetPolicy) -> Option<ClientProfileId> {
-        match self.usable_pin(policy) {
-            Some(id) => Some(ClientProfileId(id)),
-            None => self.current_active_profile().await,
-        }
-    }
-
-    /// [`Self::effective_profile`] of the torrent's preset.
-    pub(crate) async fn resolve_profile_for_torrent(
-        &self,
-        tid: TorrentId,
-    ) -> Option<ClientProfileId> {
-        let policy = self.torrents.get(&tid).map(|e| e.policy_snapshot());
-        match policy {
-            Some(policy) => self.effective_profile(&policy).await,
-            None => self.current_active_profile().await,
-        }
-    }
-
-    /// Drop cached `peer_id` / `key` material for every torrent currently in `preset_id`.
-    /// Called after a preset's `client_profile_id` changes so the next announce regenerates
-    /// identity using the new profile's algorithm + refresh policy.
-    pub(crate) fn forget_preset_identities(&self, preset_id: &str) {
-        for r in self.torrents.iter() {
-            if r.value().preset_id() != preset_id {
-                continue;
-            }
-            if let Some(ih) = r.value().info_hash_bytes {
-                self.identities.forget_info_hash(&ih);
-            }
-        }
+    fn source_layer(&self, client: &str, bundled: bool) -> Option<Arc<str>> {
+        self.profiles
+            .iter()
+            .find(|r| r.client.as_ref() == client && r.bundled == bundled)
+            .map(|r| r.source.clone())
     }
 
     pub async fn list_profiles(&self) -> Vec<ClientProfileSummary> {
-        let active = self.active_profile.read().await.clone();
+        let default = self.default_client();
         self.profiles
             .iter()
             .map(|r| {
                 let id = r.key().clone();
                 let rec = r.value();
                 let spec = &rec.spec;
-                let version = spec.version.clone().unwrap_or_default();
+                let version = spec.version.clone();
                 ClientProfileSummary {
-                    active: Some(&id) == active.as_ref(),
+                    default: Some(&id) == default.as_ref(),
                     client: rec.client.to_string(),
-                    version: version.clone(),
-                    name: spec
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| format!("{} {}", rec.client, version)),
+                    version,
+                    name: spec.name.clone(),
                     editable: !rec.bundled,
                     id: id.0,
                 }
@@ -784,16 +993,21 @@ impl Engine {
         &self,
         meta: MetainfoTorrent,
     ) -> Result<TorrentId, SudoratioError> {
-        self.add_torrent_metainfo_with_preset(meta, None).await
+        self.add_torrent_metainfo_with(meta, None, None).await
     }
 
-    pub async fn add_torrent_metainfo_with_preset(
+    /// Without a `client` of its own, the torrent follows its preset.
+    pub async fn add_torrent_metainfo_with(
         &self,
         meta: MetainfoTorrent,
         preset_id: Option<&str>,
+        client: Option<String>,
     ) -> Result<TorrentId, SudoratioError> {
         if self.shutting_down.load(Ordering::SeqCst) {
             return Err(SudoratioError::EngineShuttingDown);
+        }
+        if let Some(id) = client.as_ref().filter(|id| !self.has_client(id)) {
+            return Err(SudoratioError::UnknownClientProfile(id.as_str().into()));
         }
         let preset_id = preset_id.unwrap_or(crate::preset::DEFAULT_PRESET_ID);
         let preset = self
@@ -823,25 +1037,16 @@ impl Engine {
             uploaded: AtomicU64::new(0),
             state: PlMutex::new(TorrentMutable {
                 left: initial_left,
-                state: TorrentState::Queued,
                 queue_position,
-                tier_index: 0,
-                intra_index: 0,
-                consecutive_fails: 0,
                 last_announce_interval_seconds: 5,
-                last_min_interval_seconds: 0,
-                last_successful_announce_unix_ms: 0,
-                announce_count: 0,
-                last_seeders: None,
-                last_leechers: None,
-                next_announce_unix_ms: 0,
-                zero_leechers_since: None,
-                leaving: false,
+                own_client: client,
+                ..Default::default()
             }),
             dirty: Arc::new(AtomicBool::new(true)),
             preset_id: parking_lot::RwLock::new(preset.id.clone()),
             policy: parking_lot::RwLock::new(preset.policy.clone()),
         };
+        self.adopt_client(&entry);
         match self.torrents.entry(id) {
             dashmap::Entry::Occupied(_) => {
                 return Err(SudoratioError::TorrentAlreadyExists(meta.info_hash));
@@ -892,7 +1097,7 @@ impl Engine {
     ) -> Result<(), SudoratioError> {
         match self.torrents.get(&torrent_id) {
             None => return Err(SudoratioError::TorrentNotFound),
-            Some(e) if !e.lifecycle().is_active() => {
+            Some(e) if e.begin_announce().is_none() => {
                 return Err(SudoratioError::TorrentNotActive);
             }
             _ => {}
@@ -909,7 +1114,7 @@ impl Engine {
     /// repositions the cap inside its swarm-aware band) and dispatches the outbound BT dial
     /// burst against peers in the response.
     pub(crate) fn post_announce_success(self: &Arc<Self>, tid: TorrentId, out: &AnnounceOutcome) {
-        self.bandwidth.on_announce_success(
+        self.bandwidth.on_swarm_counts(
             tid,
             out.seeders.unwrap_or(0) as i64,
             out.leechers.unwrap_or(0) as i64,
@@ -939,16 +1144,11 @@ impl Engine {
         Ok(handle.bound_port)
     }
 
-    /// peer_id for an inbound BT handshake — same per-info-hash slot as outbound announces.
-    /// Resolves via the preset of the matching torrent if any, falling back to engine default.
-    pub(crate) async fn resolve_inbound_peer_id(&self, info_hash: &[u8; 20]) -> Option<PeerId> {
-        let tid = TorrentId(*info_hash);
-        let pid = self.resolve_profile_for_torrent(tid).await?;
-        let record = self.profiles.get(&pid)?;
-        let spec = record.spec.clone();
-        drop(record);
-        self.resolve_announce_peer_id(&spec, info_hash, AnnounceEvent::None)
-            .ok()
+    /// The peer ID for handshakes, the same as in announces.
+    pub(crate) fn handshake_peer_id(&self, info_hash: &[u8; 20]) -> Option<PeerId> {
+        let e = self.torrents.get(&TorrentId(*info_hash))?;
+        let spec = e.state.lock().client.clone()?;
+        Some(self.announce_peer_id(&spec, info_hash, AnnounceEvent::None))
     }
 
     /// Stop orchestrator, drain inflight, send parallel `stopped`, abort peer listener.
@@ -993,9 +1193,12 @@ impl Engine {
         for r in self.torrents.iter() {
             let entry = out.entry(r.value().preset_id()).or_default();
             entry.torrent_count += 1;
+            let follows = r.state.lock().own_client.is_none();
+            entry.follower_count += usize::from(follows);
             match r.lifecycle() {
                 TorrentState::Downloading | TorrentState::Seeding => {
                     entry.active_count += 1;
+                    entry.active_follower_count += usize::from(follows);
                     let id = *r.key();
                     entry.upload_speed_bps = entry
                         .upload_speed_bps
@@ -1145,9 +1348,9 @@ impl Engine {
             TorrentSort::Ratio => e.uploaded() as f64 / e.size.max(1) as f64,
             TorrentSort::UploadSpeed => self.bandwidth.upload_speed_for(id) as f64,
             TorrentSort::DownloadSpeed => self.bandwidth.download_speed_for(id) as f64,
-            TorrentSort::Seeders => f64::from(e.snapshot().last_seeders.unwrap_or(0)),
+            TorrentSort::Seeders => f64::from(e.state.lock().last_seeders.unwrap_or(0)),
             TorrentSort::NextAnnounce => {
-                let s = e.snapshot();
+                let s = e.state.lock();
                 if s.state.is_active() && s.next_announce_unix_ms > 0 {
                     s.next_announce_unix_ms as f64
                 } else {
@@ -1285,14 +1488,15 @@ impl Engine {
                 announce_count: r.announce_count,
                 last_seeders: b.seeders,
                 last_leechers: b.leechers,
-                next_announce_unix_ms: 0,
-                zero_leechers_since: None,
-                leaving: false,
+                own_client: b.own_client,
+                tracker_key: r.tracker_key,
+                ..Default::default()
             }),
             dirty: Arc::new(AtomicBool::new(false)),
             preset_id: parking_lot::RwLock::new(preset.id.clone()),
             policy: parking_lot::RwLock::new(preset.policy.clone()),
         };
+        self.adopt_client(&entry);
         slot.insert(entry);
         Ok(())
     }
@@ -1398,7 +1602,7 @@ fn build_engine(
     db: Persistence,
     data_dir: Option<PathBuf>,
 ) -> anyhow::Result<Arc<Engine>> {
-    let http = config.http_tracker.build_reqwest_client();
+    let direct = Arc::new(Route::new(&config.http_tracker, None)?);
     let bandwidth = Arc::new(BandwidthDispatcher::new(config.bandwidth_tick_ms.max(1)));
     let announce_concurrency = if config.max_concurrent_announces > 0 {
         Some(Arc::new(tokio::sync::Semaphore::new(
@@ -1415,9 +1619,10 @@ fn build_engine(
         db,
         data_dir,
         profiles: DashMap::new(),
-        active_profile: RwLock::new(None),
+        client_edits: Default::default(),
         torrents: DashMap::new(),
-        http,
+        direct,
+        proxied: DashMap::new(),
         bandwidth,
         shutting_down: AtomicBool::new(false),
         seeding_state: PlMutex::new(SeedingState::default()),
@@ -1426,7 +1631,6 @@ fn build_engine(
         announce_inflight: AtomicUsize::new(0),
         orchestrator_notify: Arc::new(tokio::sync::Notify::new()),
         identities: Default::default(),
-        tracker_reported_ip: PlMutex::new(TrackerReportedIpCache::default()),
         announce_sink: PlMutex::new(None),
         listening_port: AtomicU16::new(0),
         peer_listener_task: Mutex::new(None),
@@ -1437,22 +1641,280 @@ fn build_engine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::announce::public_ip::TrackerReportedIpCache;
     use crate::torrent::TrackersHttp;
 
-    const EXT: &str = "client = \"qbittorrent\"\n[[variant]]\nversion = \"5.3.1\"\n\
-                       [variant.peer_id_generator.algorithm]\npattern = \"-qBmine-[a-z]{12}\"\n\
-                       [[variant]]\nversion = \"5.9.9\"\n\
-                       [variant.peer_id_generator.algorithm]\npattern = \"-qB5990-[a-z]{12}\"\n";
+    const EXT: &str = r#"client = "qbittorrent"
+[version."5.3.1"]
+inherits = "5.2.3"
+user_agent = "mine"
+peer_id.prefix = "-qBmine-"
+[version."5.9.9"]
+inherits = "5.3.1"
+user_agent = "qBittorrent/5.9.9"
+peer_id.prefix = "-qB5990-"
+"#;
 
-    fn pin(engine: &Engine, id: &str) {
+    async fn pin(engine: &Arc<Engine>, id: &str) {
         let update = PresetPolicyUpdate {
             client_profile_id: Some(Some(id.into())),
             ..Default::default()
         };
         engine
-            .presets
-            .apply_policy(crate::preset::DEFAULT_PRESET_ID, update)
+            .update_preset_policy(crate::preset::DEFAULT_PRESET_ID, update, false)
+            .await
             .unwrap();
+    }
+
+    async fn set_default(engine: &Arc<Engine>, id: &str, keep_clients: bool) {
+        let mut cfg = (*engine.current_config()).clone();
+        cfg.default_client = id.into();
+        engine.update_config(cfg, keep_clients).await.unwrap();
+    }
+
+    fn client_of(engine: &Engine, id: TorrentId) -> Option<String> {
+        engine.export_torrent(id).unwrap().client
+    }
+
+    const MINE: &str = "inherits = \"2.2.0\"\nuser_agent = \"Mine\"\npeer_id.prefix = \"-MI1000-\"";
+
+    #[tokio::test]
+    async fn a_torrent_can_be_added_with_its_own_client() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let add = |client: &str| {
+            engine.add_torrent_metainfo_with(meta(1, &url), None, Some(client.into()))
+        };
+        assert!(add("deluge@missing").await.is_err());
+        assert!(engine.torrents.is_empty());
+        let id = add("transmission@4.1.5").await.unwrap();
+        until("started", || !sent.lock().is_empty()).await;
+        assert!(param(&sent.lock()[0], "peer_id").starts_with("-TR4150-"));
+        let own = engine.export_torrent(id).unwrap().own_client;
+        assert_eq!(own.as_deref(), Some("transmission@4.1.5"));
+    }
+
+    /// Every change goes `stopped` as the old client, then `started` as the new one from zero.
+    #[tokio::test]
+    async fn a_new_client_comes_in_only_with_a_new_session() {
+        const NEW: &str = "transmission@4.1.5";
+        for change in ["torrent", "preset", "default", "move", "edit", "delete"] {
+            let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+            engine
+                .save_client_version("deluge", None, "mine", MINE)
+                .await
+                .unwrap();
+            set_default(&engine, "deluge@mine", false).await;
+            let policy = PresetPolicy {
+                client_profile_id: Some(NEW.into()),
+                ..Default::default()
+            };
+            engine
+                .create_preset(Some("other".into()), "o".into(), "#000000".into(), policy)
+                .await
+                .unwrap();
+            let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+            let announces = || {
+                let mut sent = sent.lock().clone();
+                sent.retain(|r| r.starts_with("GET /announce?"));
+                sent
+            };
+            let id = add(&engine, 1, &url).await;
+            until("started", || announces().len() == 1).await;
+            engine.torrents.get(&id).unwrap().store_uploaded(5_000);
+
+            let prefix = match change {
+                "torrent" => {
+                    let failed = engine.set_torrents_client(&[id], Some(NEW.into())).await;
+                    assert!(failed.unwrap().is_empty());
+                    "-TR4150-"
+                }
+                "preset" => {
+                    pin(&engine, NEW).await;
+                    "-TR4150-"
+                }
+                "default" => {
+                    set_default(&engine, NEW, false).await;
+                    "-TR4150-"
+                }
+                "move" => {
+                    let failed = engine.move_torrents_to_preset(&[id], "other").await;
+                    assert!(failed.is_empty());
+                    "-TR4150-"
+                }
+                "edit" => {
+                    let settings = MINE.replace("-MI1000-", "-MI2000-");
+                    engine
+                        .save_client_version("deluge", Some("mine"), "mine", &settings)
+                        .await
+                        .unwrap();
+                    "-MI2000-"
+                }
+                _ => {
+                    engine
+                        .delete_client_version("deluge", "mine")
+                        .await
+                        .unwrap();
+                    "-DE220s-"
+                }
+            };
+            until(change, || announces().len() >= 3).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let sent = announces();
+            let all = |name| sent.iter().map(|r| param(r, name)).collect::<Vec<_>>();
+            assert_eq!(all("event"), ["started", "stopped", "started"], "{change}");
+            assert_eq!(all("uploaded"), ["0", "5000", "0"], "{change}");
+            let ids = all("peer_id");
+            assert!(ids[0].starts_with("-MI1000-"), "{change}: {ids:?}");
+            assert_eq!(ids[0], ids[1], "{change}");
+            assert!(ids[2].starts_with(prefix), "{change}: {ids:?}");
+            assert_ne!(all("key")[1], all("key")[2], "{change}");
+            assert!(sent[1].contains("User-Agent: Mine\r\n"), "{change}");
+            assert!(!sent[2].contains("User-Agent: Mine\r\n") || change == "edit");
+            assert_eq!(engine.export_torrent(id).unwrap().uploaded, Some(5_000));
+        }
+    }
+
+    #[tokio::test]
+    async fn torrents_can_keep_their_client_when_a_preset_or_the_default_changes() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let old = add(&engine, 1, &url).await;
+        until("started", || !sent.lock().is_empty()).await;
+
+        set_default(&engine, "qbittorrent@5.2.3", true).await;
+        let new = add(&engine, 2, &url).await;
+        assert_eq!(client_of(&engine, old).as_deref(), Some("deluge@2.2.0"));
+        assert_eq!(
+            client_of(&engine, new).as_deref(),
+            Some("qbittorrent@5.2.3")
+        );
+        let update = PresetPolicyUpdate {
+            client_profile_id: Some(Some("transmission@4.1.5".into())),
+            ..Default::default()
+        };
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        let changed = engine.update_preset_policy(default, update, true).await;
+        changed.unwrap();
+        assert_eq!(
+            client_of(&engine, new).as_deref(),
+            Some("qbittorrent@5.2.3")
+        );
+        let rollup = engine.preset_rollup(default);
+        assert_eq!((rollup.torrent_count, rollup.follower_count), (2, 0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(sent.lock().iter().all(|r| !r.contains("event=stopped")));
+
+        // Without its own client, it follows the preset again.
+        engine.set_torrents_client(&[old], None).await.unwrap();
+        assert_eq!(
+            client_of(&engine, old).as_deref(),
+            Some("transmission@4.1.5")
+        );
+        let unknown = engine.set_torrents_client(&[old], Some("x@1".into())).await;
+        assert!(unknown.is_err());
+    }
+
+    #[tokio::test]
+    async fn chosen_clients_survive_a_restart_and_follow_a_rename() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let id = add(&engine, 1, &url).await;
+        until("started", || !sent.lock().is_empty()).await;
+        assert!(engine.pause_torrents(&[id]).await.is_empty());
+        let announced = sent.lock().len();
+        let add_version = engine.save_client_version("deluge", None, "mine", MINE);
+        let mine = add_version.await.unwrap();
+        // Paused: nothing to tell the tracker.
+        let chosen = engine.set_torrents_client(&[id], Some(mine.0)).await;
+        chosen.unwrap();
+        set_default(&engine, "rtorrent@0.16.30", false).await;
+        engine
+            .save_client_version("deluge", Some("mine"), "mine2", MINE)
+            .await
+            .unwrap();
+        assert_eq!(sent.lock().len(), announced);
+        engine.shutdown().await;
+
+        let cfg = crate::config_io::load(&dir.path().join("config.json")).unwrap();
+        let engine = Engine::new(cfg, Some(dir.path().into())).await.unwrap();
+        assert_eq!(engine.default_client(), Some("rtorrent@0.16.30".into()));
+        assert_eq!(client_of(&engine, id).as_deref(), Some("deluge@mine2"));
+        // A version that looks the same needs no new session.
+        assert!(engine.resume_torrents(&[id]).await.is_empty());
+        until("started", || sent.lock().len() == announced + 1).await;
+        engine
+            .save_client_version("deluge", Some("mine2"), "mine3", MINE)
+            .await
+            .unwrap();
+        assert_eq!(client_of(&engine, id).as_deref(), Some("deluge@mine3"));
+        assert_eq!(sent.lock().len(), announced + 1);
+    }
+
+    /// A slow answer to the old client's `started` must not touch the new session.
+    #[tokio::test]
+    async fn a_switch_during_an_announce_still_ends_in_one_session() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let id = add(&engine, 1, &fake_tracker(Duration::from_millis(300), 9)).await;
+        until("announce sent", || {
+            engine.announce_inflight.load(Ordering::Relaxed) > 0
+        })
+        .await;
+        pin(&engine, "transmission@4.1.5").await;
+        until("switched", || {
+            engine.announce_inflight.load(Ordering::Relaxed) == 0
+                && client_of(&engine, id).as_deref() == Some("transmission@4.1.5")
+                && engine.export_torrent(id).unwrap().runtime.announce_count == 3
+        })
+        .await;
+        engine.db.flush().await;
+        let (sent, _) = engine
+            .read_announces(&id.to_string(), 9, None, None)
+            .unwrap();
+        let agents = sent.iter().map(|a| {
+            let headers = &a.trace.request.headers;
+            let agent = headers.iter().find(|h| h.name == "User-Agent").unwrap();
+            (a.trace.event, agent.value.starts_with("Transmission"))
+        });
+        let mut agents: Vec<_> = agents.collect();
+        agents.sort_by_key(|(event, new)| (*new, *event == AnnounceEvent::Stopped));
+        let (started, stopped) = (AnnounceEvent::Started, AnnounceEvent::Stopped);
+        assert_eq!(
+            agents,
+            [(started, false), (stopped, false), (started, true)]
+        );
+    }
+
+    /// Slots stay with the torrents that switch, so a full preset doesn't hand them on.
+    #[tokio::test]
+    async fn switching_keeps_the_slot() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let one = PresetPolicyUpdate {
+            max_active_torrents: Some(1),
+            ..Default::default()
+        };
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        engine
+            .update_preset_policy(default, one, false)
+            .await
+            .unwrap();
+        let url = fake_tracker(Duration::from_millis(100), 9);
+        let ids = [add(&engine, 1, &url).await, add(&engine, 2, &url).await];
+        until("started", || {
+            engine
+                .export_torrent(ids[0])
+                .unwrap()
+                .runtime
+                .announce_count
+                == 1
+        })
+        .await;
+        pin(&engine, "transmission@4.1.5").await;
+        let active = |id| engine.export_torrent(id).unwrap().state.is_active();
+        assert_eq!(ids.map(active), [true, false]);
+        let waited = engine.export_torrent(ids[1]).unwrap();
+        assert_eq!(waited.runtime.announce_count, 0);
     }
 
     fn data_dir() -> tempfile::TempDir {
@@ -1469,11 +1931,24 @@ mod tests {
             let policy = preset.policy.load_full();
             engine.usable_pin(&policy)
         };
-        pin(&engine, "deluge@2.2.0");
+        pin(&engine, "deluge@2.2.0").await;
         assert_eq!(usable().as_deref(), Some("deluge@2.2.0"));
 
-        pin(&engine, "qbittorrent@5.9.9");
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        let missing = PresetPolicyUpdate {
+            client_profile_id: Some(Some("qbittorrent@5.9.9".into())),
+            ..Default::default()
+        };
+        let chosen = engine.update_preset_policy(default, missing.clone(), false);
+        assert!(chosen.await.is_err());
+        engine
+            .presets
+            .apply_policy(default, missing.clone())
+            .unwrap();
         assert_eq!(usable(), None);
+        // Saving the preset again with the same client is fine.
+        let kept = engine.update_preset_policy(default, missing, false);
+        kept.await.unwrap();
         let renamed = engine
             .rename_preset(crate::preset::DEFAULT_PRESET_ID, Some("x".into()), None)
             .await
@@ -1483,7 +1958,7 @@ mod tests {
             Some("qbittorrent@5.9.9")
         );
 
-        let doc = EXT.replace("5.3.1", "5.9.8");
+        let doc = EXT.replace("\"5.3.1\"", "\"5.9.8\"");
         engine.register_user_client_doc(&doc).await.unwrap();
         assert_eq!(usable().as_deref(), Some("qbittorrent@5.9.9"));
     }
@@ -1496,7 +1971,133 @@ mod tests {
         let bundled = |id: &str| engine.profiles.get(&id.into()).map(|r| r.bundled);
         assert_eq!(bundled("qbittorrent@5.3.1"), Some(true));
         assert_eq!(bundled("qbittorrent@5.9.9"), Some(false));
-        assert!(engine.register_user_client_doc(EXT).await.is_err());
+
+        // It doesn't get in the way of the other versions.
+        let settings = "inherits = \"5.2.3\"\nuser_agent = \"a\"\npeer_id.prefix = \"-A-\"";
+        let save = |old, v| engine.save_client_version("qbittorrent", old, v, settings);
+        save(Some("5.9.9"), "5.9.9").await.unwrap();
+        save(None, "6").await.unwrap();
+        for v in ["6", "5.9.9"] {
+            let deleted = engine.delete_client_version("qbittorrent", v).await;
+            deleted.unwrap();
+        }
+        assert!(!dir.path().join("clients/qbittorrent.toml").exists());
+        assert_eq!(bundled("qbittorrent@5.3.1"), Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_changes_nothing() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        let save = |old, v| engine.save_client_version("deluge", old, v, MINE);
+        save(None, "mine").await.unwrap();
+        pin(&engine, "deluge@mine").await;
+        // A file in place of the directory makes every write fail.
+        std::fs::remove_dir_all(dir.path().join("clients")).unwrap();
+        std::fs::write(dir.path().join("clients"), "").unwrap();
+        assert!(save(Some("mine"), "mine2").await.is_err());
+        assert!(save(None, "other").await.is_err());
+        let has = |id| engine.has_client(id);
+        assert!(has("deluge@mine") && !has("deluge@mine2") && !has("deluge@other"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_changes_nothing() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        let added = engine.save_client_version("deluge", None, "mine", MINE);
+        added.await.unwrap();
+        pin(&engine, "deluge@mine").await;
+        // A directory in place of the file can't be deleted as one.
+        let file = dir.path().join("clients/deluge.toml");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let failed = engine.remove_user_client_doc("deluge").await;
+        let message = failed.unwrap_err().to_string();
+        assert!(message.starts_with("Could not delete "), "{message}");
+        let last = engine.delete_client_version("deluge", "mine").await;
+        assert!(last.is_err() && engine.has_client("deluge@mine"));
+        let preset = engine.get_preset(crate::preset::DEFAULT_PRESET_ID).unwrap();
+        let pinned = preset.policy.load().client_profile_id.clone();
+        assert_eq!(pinned.as_deref(), Some("deluge@mine"));
+
+        std::fs::remove_dir(&file).unwrap();
+        engine.remove_user_client_doc("deluge").await.unwrap();
+        assert!(!engine.has_client("deluge@mine"));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_client_waits_for_other_edits() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let added = engine.save_client_version("deluge", None, "mine", MINE);
+        added.await.unwrap();
+        let editing = engine.client_edits.lock().await;
+        let wait = Duration::from_millis(50);
+        let deleted = tokio::time::timeout(wait, engine.remove_user_client_doc("deluge")).await;
+        assert!(deleted.is_err() && engine.has_client("deluge@mine"));
+        drop(editing);
+        engine.remove_user_client_doc("deluge").await.unwrap();
+        assert!(!engine.has_client("deluge@mine"));
+    }
+
+    /// The tracker only knows the old identity by the proxy's address.
+    #[tokio::test]
+    async fn stopped_goes_through_the_proxy_of_its_session() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let body = "d8:intervali1800e5:peers0:e";
+        let (proxy, proxied) = recording_tracker(body);
+        let (url, direct) = recording_tracker(body);
+        let update = PresetPolicyUpdate {
+            proxy: Some(Some(proxy.trim_end_matches("/announce").into())),
+            ..Default::default()
+        };
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        let updated = engine.update_preset_policy(default, update, false).await;
+        updated.unwrap();
+        let policy = PresetPolicy {
+            client_profile_id: Some("qbittorrent@5.2.3".into()),
+            ..Default::default()
+        };
+        let other =
+            engine.create_preset(Some("other".into()), "o".into(), "#000000".into(), policy);
+        other.await.unwrap();
+        let id = add(&engine, 1, &url).await;
+        until("started", || !proxied.lock().is_empty()).await;
+        let failed = engine.move_torrents_to_preset(&[id], "other").await;
+        assert!(failed.is_empty());
+        until("started again", || !direct.lock().is_empty()).await;
+        assert_eq!(param(&proxied.lock()[1], "event"), "stopped");
+        assert!(direct.lock().iter().all(|r| param(r, "event") != "stopped"));
+    }
+
+    /// Answers to the old client must not reach the new one.
+    #[tokio::test]
+    async fn late_answers_do_not_touch_a_new_identity() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        pin(&engine, "transmission@4.1.5").await;
+        let id = add(&engine, 1, "http://127.0.0.1:1/announce").await;
+        let (session, old) = {
+            let e = engine.torrents.get(&id).unwrap();
+            let s = e.state.lock();
+            (s.session, s.client.clone().unwrap())
+        };
+        let same = |client: &ClientProfileSpec| {
+            let e = engine.torrents.get(&id).unwrap();
+            let s = e.state.lock();
+            s.same_identity(session, client)
+        };
+        assert!(same(&old));
+        engine.torrents.get(&id).unwrap().state.lock().session += 1;
+        assert!(!same(&old));
+        engine.torrents.get(&id).unwrap().state.lock().session = session;
+        let new = engine
+            .profiles
+            .get(&"deluge@2.2.0".into())
+            .unwrap()
+            .spec
+            .clone();
+        engine.torrents.get(&id).unwrap().state.lock().client = Some(new);
+        assert!(!same(&old));
     }
 
     #[tokio::test]
@@ -1511,23 +2112,130 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn biglybt_extension_inherits_peer_id_pattern() {
+    async fn versions_are_added_changed_and_deleted_one_at_a_time() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        let ua = |v: &str| {
+            format!(
+                "inherits = \"2.2.0\"\nuser_agent = \"Deluge/{v}\"\npeer_id.prefix = \"-DE300s-\""
+            )
+        };
+        let mine = |engine: &Arc<Engine>| {
+            let mut v: Vec<_> = engine
+                .profiles
+                .iter()
+                .filter(|r| !r.bundled)
+                .map(|r| r.key().0.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        let add = |v: &'static str| {
+            let (engine, settings) = (engine.clone(), ua(v));
+            async move {
+                engine
+                    .save_client_version("deluge", None, v, &settings)
+                    .await
+            }
+        };
+        add("3").await.unwrap();
+        add("4").await.unwrap();
+        assert_eq!(mine(&engine), ["deluge@3", "deluge@4"]);
+        assert!(add("3").await.is_err() && add("2.2.0").await.is_err());
+
+        // The active client and the preset that uses a version follow its new number.
+        set_default(&engine, "deluge@3", false).await;
+        pin(&engine, "deluge@3").await;
+        let id = engine
+            .save_client_version("deluge", Some("3"), "3.1", &ua("3.1"))
+            .await
+            .unwrap();
+        let pinned = || {
+            let policy = engine.presets.list()[0].policy.load_full();
+            policy.client_profile_id.clone()
+        };
+        assert_eq!(engine.default_client(), Some(id));
+        assert_eq!(pinned().as_deref(), Some("deluge@3.1"));
+        assert_eq!(engine.client_version("deluge", "3.1").unwrap().0, ua("3.1"));
+
+        engine.delete_client_version("deluge", "3.1").await.unwrap();
+        assert_eq!(mine(&engine), ["deluge@4"]);
+        assert_eq!(pinned(), None);
+        assert_eq!(engine.default_client(), Some("deluge@2.2.0".into()));
+        let built_in = engine.delete_client_version("deluge", "2.2.0").await;
+        assert!(built_in.is_err());
+
+        assert_eq!(mine(&open(dir.path()).await), ["deluge@4"]);
+        engine.delete_client_version("deluge", "4").await.unwrap();
+        assert!(!dir.path().join("clients/deluge.toml").exists());
+    }
+
+    #[tokio::test]
+    async fn every_version_can_be_inherited_from() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
-        let doc = "client = \"biglybt\"\n[[variant]]\nversion = \"3.9.0.0\"\n";
-        engine.register_client(doc).await.unwrap();
+        for p in engine.list_profiles().await {
+            let (_, settings) = engine.client_version(&p.client, &p.version).unwrap();
+            let id = engine
+                .save_client_version(&p.client, None, &format!("{}-new", p.version), &settings)
+                .await
+                .unwrap_or_else(|e| panic!("{e}: {settings}"));
+            let spec = |id: &ClientProfileId| {
+                let mut spec = (*engine.profiles.get(id).unwrap().spec).clone();
+                (spec.id, spec.version) = Default::default();
+                format!("{spec:?}")
+            };
+            assert_eq!(spec(&id), spec(&p.id.as_str().into()), "{}", p.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn versions_that_inherit_follow_a_rename_and_block_a_delete() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let settings = |from: &str| {
+            format!("inherits = \"{from}\"\nuser_agent = \"D\"\npeer_id.prefix = \"-D-\"")
+        };
+        let save = |old, v, from| {
+            let (engine, settings) = (engine.clone(), settings(from));
+            async move {
+                engine
+                    .save_client_version("deluge", old, v, &settings)
+                    .await
+            }
+        };
+        save(None, "3", "2.2.0").await.unwrap();
+        save(None, "4", "3").await.unwrap();
+        save(Some("3"), "3.1", "2.2.0").await.unwrap();
+        assert_eq!(
+            engine.client_version("deluge", "4").unwrap().0,
+            settings("3.1")
+        );
+        let err = engine.delete_client_version("deluge", "3.1").await;
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains("In deluge@4: it inherits from 3.1"), "{err}");
+        assert!(engine.client_version("deluge", "3.1").is_ok());
+    }
+
+    #[tokio::test]
+    async fn adding_a_version_never_overwrites_an_unloaded_file() {
+        let dir = data_dir();
+        let file = dir.path().join("clients/deluge.toml");
+        std::fs::write(&file, "not toml").unwrap();
+        let engine = open(dir.path()).await;
+        let added = engine.save_client_version("deluge", None, "3", "").await;
+        assert!(added
+            .unwrap_err()
+            .to_string()
+            .contains("could not be loaded"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not toml");
     }
 
     #[tokio::test]
     async fn bundled_profiles_generate_valid_identities() {
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
         for r in engine.profiles.iter() {
-            engine
-                .resolve_announce_key(&r.spec, &[0; 20], AnnounceEvent::Started)
-                .unwrap();
+            engine.announce_key(&r.spec, &[0; 20], AnnounceEvent::Started);
             for i in 0..50 {
-                let id = engine
-                    .resolve_announce_peer_id(&r.spec, &[i; 20], AnnounceEvent::None)
-                    .unwrap();
+                let id = engine.announce_peer_id(&r.spec, &[i; 20], AnnounceEvent::None);
                 let mut client = (*r.spec).clone();
                 client.query = "{peerid}".into();
                 let q = crate::announce::query::build_announce_query(
@@ -1536,6 +2244,7 @@ mod tests {
                         info_hash: &[0; 20],
                         peer_id: &id,
                         tracker_key: None,
+                        tracker_id: None,
                         params: crate::torrent::AnnounceRequestParams {
                             port: 1,
                             uploaded: 0,
@@ -1558,7 +2267,7 @@ mod tests {
                     });
                 }
                 assert_eq!(sent, id, "{}: {q}", r.key().0);
-                engine.identities.clear();
+                engine.identities.forget_info_hash(&[i; 20]);
             }
         }
     }
@@ -1586,8 +2295,397 @@ mod tests {
         url
     }
 
-    async fn add(engine: &Engine, hash: u8, url: &str) -> TorrentId {
+    /// HTTP tracker that keeps the raw requests and answers each with `body`.
+    fn recording_tracker(body: &'static str) -> (String, Arc<PlMutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/announce", listener.local_addr().unwrap());
+        let requests = Arc::new(PlMutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut raw = Vec::new();
+                let mut buf = [0; 4096];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => raw.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                seen.lock().push(String::from_utf8(raw).unwrap());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, requests)
+    }
+
+    /// Starts, announces and pauses one seeding torrent. Returns the three raw requests.
+    async fn announce_cycle(profile: &str, body: &'static str) -> Vec<String> {
+        const INFO_HASH: &str = "6726b337106ff9a5a85620e328994dbb8ad3d310";
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        *engine.direct.public_ip.lock() = TrackerReportedIpCache {
+            ip: Some("203.0.113.7".parse().unwrap()),
+            refresh_after: std::time::Instant::now() + Duration::from_secs(600),
+        };
+        pin(&engine, profile).await;
+        // Otherwise a bandwidth tick can upload past the ratio target and stop the torrent.
+        let idle = PresetPolicyUpdate {
+            min_upload_speed: Some(0),
+            max_upload_speed: Some(0),
+            ..Default::default()
+        };
+        engine
+            .presets
+            .apply_policy(crate::preset::DEFAULT_PRESET_ID, idle)
+            .unwrap();
+        let (url, requests) = recording_tracker(body);
         let meta = MetainfoTorrent {
+            name: "captured".into(),
+            info_hash: INFO_HASH.into(),
+            info_hash_bytes: hex::decode(INFO_HASH).unwrap().try_into().unwrap(),
+            trackers: TrackersHttp {
+                tiers: vec![vec![url]],
+            },
+            size: 65536,
+            download_before_seed: false,
+        };
+        let id = engine.add_torrent_metainfo(meta).await.unwrap();
+        until("started", || {
+            engine.export_torrent(id).unwrap().runtime.announce_count > 0
+        })
+        .await;
+        let zero = AnnounceQueryOverrides {
+            uploaded: Some(0),
+            ..Default::default()
+        };
+        let failed = engine
+            .announce_torrents(&[id], AnnounceEvent::None, zero)
+            .await;
+        assert!(failed.is_empty());
+        assert!(engine.pause_torrents(&[id]).await.is_empty());
+        until("stopped", || {
+            let mut requests = requests.lock();
+            // Transmission may scrape in between.
+            requests.retain(|r| r.starts_with("GET /announce?"));
+            requests.len() == 3
+        })
+        .await;
+        let requests = requests.lock().clone();
+        requests
+    }
+
+    /// `(profile, info_hash, query after the peer ID, headers after Host)`, as captured from
+    /// the real clients, except that reqwest adds `Accept` for libtorrent ones. `KEY` and `key` are 8 hex digits in that case.
+    const CAPTURED: &[(&str, &str, &str, &str)] = &[
+        (
+            "deluge@2.2.0",
+            "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
+            "User-Agent: Deluge/2.2.0 libtorrent/2.0.11.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
+        ),
+        (
+            "qbittorrent@5.2.3",
+            "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
+            "User-Agent: qBittorrent/5.2.3\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
+        ),
+        // The addresses are from Transmission's source; the capture had no public address.
+        (
+            "transmission@4.1.5",
+            "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&numwant=80&key=KEY&compact=1&supportcrypto=1{event}&ipv4=203.0.113.7",
+            "User-Agent: Transmission/4.1.5\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+        ),
+        (
+            "rtorrent@0.16.30",
+            "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
+            "&compact=1&key=key&port=51413&uploaded=0&downloaded=0&left=0{event}",
+            "User-Agent: rtorrent/0.16.30\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+        ),
+    ];
+
+    #[tokio::test]
+    async fn announces_match_captured_clients() {
+        for (profile, info_hash, query, headers) in CAPTURED {
+            let sent = announce_cycle(profile, "d8:intervali1800e5:peers0:e").await;
+            for (raw, event) in sent.iter().zip(["&event=started", "", "&event=stopped"]) {
+                let mut query = regex::escape(&query.replace("{event}", event))
+                    .replace("key=KEY", "key=[0-9A-F]{8}")
+                    .replace("key=key", "key=[0-9a-f]{8}");
+                if event == "&event=stopped" {
+                    query = query
+                        .replace("numwant=200", "numwant=0")
+                        .replace("numwant=80", "numwant=0");
+                }
+                let line = format!(
+                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\nHost: 127\.0\.0\.1:[0-9]+\r\n{}\r\n$",
+                    regex::escape(info_hash),
+                    regex::escape(headers)
+                );
+                assert!(
+                    regex::Regex::new(&line).unwrap().is_match(raw),
+                    "{profile} sent {raw}\nwanted {line}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tracker_id_is_returned_where_each_client_puts_it() {
+        for (profile, wanted) in [
+            ("deluge@2.2.0", "&redundant=0&trackerid=a%2fb HTTP"),
+            ("qbittorrent@5.2.3", "&redundant=0&trackerid=a%2fb HTTP"),
+            ("transmission@4.1.5", "&trackerid=a%2Fb&ipv4="),
+            ("rtorrent@0.16.30", "&trackerid=a%2Fb&port="),
+        ] {
+            let body = "d8:intervali1800e5:peers0:10:tracker id3:a/be";
+            let sent = announce_cycle(profile, body).await;
+            assert!(!sent[0].contains("trackerid"), "{}", sent[0]);
+            assert!(sent[1].contains(wanted), "{}", sent[1]);
+            assert!(sent[2].contains(wanted), "{}", sent[2]);
+        }
+    }
+
+    /// `name=value` of a raw request.
+    fn param<'a>(raw: &'a str, name: &str) -> &'a str {
+        let query = raw.split(['?', ' ']).nth(2).unwrap();
+        let value = query.split('&').find_map(|p| p.strip_prefix(name));
+        value.and_then(|v| v.strip_prefix('=')).unwrap()
+    }
+
+    /// As captured: after a pause every client starts again from zero with the same identity;
+    /// after a restart it has a new one, but rTorrent keeps its key.
+    #[tokio::test]
+    async fn sessions_start_from_zero_and_our_totals_do_not() {
+        for (profile, keeps_key) in [("transmission@4.1.5", false), ("rtorrent@0.16.30", true)] {
+            let dir = data_dir();
+            let engine = open(dir.path()).await;
+            pin(&engine, profile).await;
+            let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+            let announces = |n: usize| {
+                sent.lock().retain(|r| r.starts_with("GET /announce?"));
+                sent.lock().len() >= n
+            };
+            let id = add(&engine, 1, &url).await;
+            until("started", || announces(1)).await;
+            engine.torrents.get(&id).unwrap().store_uploaded(5_000);
+            assert!(engine.pause_torrents(&[id]).await.is_empty());
+            assert!(engine.resume_torrents(&[id]).await.is_empty());
+            until("started again", || announces(3)).await;
+            engine.shutdown().await;
+            until("stopped", || announces(4)).await;
+
+            let engine = open(dir.path()).await;
+            pin(&engine, profile).await;
+            engine.finish_restore(0).await;
+            until("started after a restart", || announces(5)).await;
+            let total = engine.export_torrent(id).unwrap().uploaded;
+            engine.shutdown().await;
+
+            let sent = sent.lock().clone();
+            let all = |name| sent.iter().map(|r| param(r, name)).collect::<Vec<_>>();
+            assert_eq!(all("uploaded")[..5], ["0", "5000", "0", "0", "0"]);
+            assert_eq!(total, Some(5_000), "{profile}");
+            let (ids, keys) = (all("peer_id"), all("key"));
+            assert!(ids[..4].iter().all(|id| *id == ids[0]), "{ids:?}");
+            assert_ne!(ids[4], ids[0]);
+            assert!(keys[..4].iter().all(|key| *key == keys[0]), "{keys:?}");
+            assert_eq!(keys[4] == keys[0], keeps_key, "{profile}");
+        }
+    }
+
+    /// The request line is as captured from Transmission 4.1.5; the order of hashes varies.
+    #[tokio::test]
+    async fn transmission_scrapes_when_an_announce_lacks_the_counts() {
+        for (profile, body, scrapes) in [
+            ("transmission@4.1.5", "d8:intervali1800e5:peers0:e", true),
+            (
+                "transmission@4.1.5",
+                "d8:completei1e10:downloadedi1e10:incompletei1e8:intervali1800e5:peers0:e",
+                false,
+            ),
+            ("deluge@2.2.0", "d8:intervali1800e5:peers0:e", false),
+        ] {
+            let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+            pin(&engine, profile).await;
+            let (url, sent) = recording_tracker(body);
+            let ids = [add(&engine, 1, &url).await, add(&engine, 2, &url).await];
+            until("started", || {
+                let announced = |id| engine.export_torrent(id).unwrap().runtime.announce_count > 0;
+                ids.into_iter().all(announced)
+            })
+            .await;
+            let scraped = |hashes: usize| {
+                let sent = sent.lock();
+                let scrape = |r: &&String| {
+                    r.starts_with("GET /scrape") && r.matches("info_hash=").count() == hashes
+                };
+                sent.iter().find(scrape).cloned()
+            };
+            if scrapes {
+                // The scheduler's own tick may already have scraped the first one alone.
+                for id in ids {
+                    engine.torrents.get(&id).unwrap().with_state(|s| {
+                        s.scrape = Default::default();
+                        s.scrape.after_announce(0, false);
+                    });
+                }
+            }
+            engine.send_due_scrapes();
+            if !scrapes {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(scraped(1).or(scraped(2)), None, "{profile}");
+                continue;
+            }
+            until("scrape", || scraped(2).is_some()).await;
+            let line = format!(
+                "^GET /scrape\\?info_hash=({0})&info_hash=({0}) HTTP/1.1\r\nHost: [0-9.:]+\r\n\
+                 User-Agent: Transmission/4.1.5\r\nAccept: \\*/\\*\r\nAccept-Encoding: deflate, gzip\r\n\r\n$",
+                "(%01){20}|(%02){20}"
+            );
+            let raw = scraped(2).unwrap();
+            assert!(regex::Regex::new(&line).unwrap().is_match(&raw), "{raw}");
+        }
+    }
+
+    /// The announce ignores `files`, so only the scrape learns of the leechers.
+    #[tokio::test]
+    async fn scraped_leechers_allow_uploads() {
+        const BODY: &str = "d5:filesd20:\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\
+            \x01\x01\x01\x01\x01\x01\x01\x01\x01\x01d8:completei3e10:incompletei12eee\
+            8:intervali1800e5:peers0:e";
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        pin(&engine, "transmission@4.1.5").await;
+        let id = add(&engine, 1, &recording_tracker(BODY).0).await;
+        let count = || engine.export_torrent(id).unwrap().runtime.announce_count;
+        until("started", || count() == 1).await;
+        engine.torrents.get(&id).unwrap().with_state(|s| {
+            s.scrape = Default::default();
+            s.scrape.after_announce(0, false);
+        });
+        engine.send_due_scrapes();
+        until("uploading", || engine.bandwidth.upload_speed_for(id) > 0).await;
+
+        // An announce without the counts does not undo that.
+        let none = AnnounceEvent::None;
+        let failed = engine
+            .announce_torrents(&[id], none, Default::default())
+            .await;
+        assert!(failed.is_empty());
+        assert!(engine.bandwidth.upload_speed_for(id) > 0);
+    }
+
+    /// The recording server is the proxy here: the tracker's name does not exist, so announces
+    /// can only arrive through it.
+    #[tokio::test]
+    async fn a_preset_proxy_carries_tracker_requests_and_stops_dials() {
+        use std::sync::atomic::AtomicUsize;
+        let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = peer.local_addr().unwrap().port();
+        let body = format!("d8:intervali1800e5:peersld2:ip9:127.0.0.14:porti{port}eeee");
+        let (tracker, sent) = recording_tracker(Box::leak(body.into_boxed_str()));
+        let dials = Arc::new(AtomicUsize::new(0));
+        let seen = dials.clone();
+        tokio::spawn(async move {
+            while peer.accept().await.is_ok() {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let config = EngineConfig {
+            outbound_dial_allow_loopback: true,
+            ..Default::default()
+        };
+        let engine = Engine::new(config, None).await.unwrap();
+        pin(&engine, "transmission@4.1.5").await;
+        engine.direct.public_ip.lock().ip = Some("203.0.113.7".parse().unwrap());
+        engine.direct.public_ip.lock().refresh_after = Instant::now() + Duration::from_secs(60);
+
+        add(&engine, 1, &tracker).await;
+        until("dialled without a proxy", || {
+            dials.load(Ordering::Relaxed) > 0
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = dials.load(Ordering::Relaxed);
+        sent.lock().clear();
+
+        let proxy = tracker.trim_end_matches("/announce").to_string();
+        let update = PresetPolicyUpdate {
+            proxy: Some(Some(proxy.clone())),
+            ..Default::default()
+        };
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        engine
+            .update_preset_policy(default, update, false)
+            .await
+            .unwrap();
+        let policy = engine.get_preset(default).unwrap().policy.load_full();
+        let route = engine.route(&policy).unwrap();
+        *route.public_ip.lock() = TrackerReportedIpCache {
+            ip: Some("198.51.100.9".parse().unwrap()),
+            refresh_after: Instant::now() + Duration::from_secs(60),
+        };
+        let id = add(&engine, 2, "http://tracker.invalid/announce").await;
+        until("announced through the proxy", || {
+            engine.export_torrent(id).unwrap().runtime.announce_count > 0
+        })
+        .await;
+        engine.send_due_scrapes();
+        let through = |path: &str| {
+            let start = format!("GET http://tracker.invalid/{path}?info_hash=%02");
+            sent.lock().iter().find(|r| r.starts_with(&start)).cloned()
+        };
+        until("scraped through the proxy", || through("scrape").is_some()).await;
+        let announce = through("announce").unwrap();
+        assert!(announce.contains("&ipv4=198.51.100.9 "), "{announce}");
+        assert!(announce.contains("Host: tracker.invalid\r\n"), "{announce}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(dials.load(Ordering::Relaxed), before);
+    }
+
+    #[tokio::test]
+    async fn tracker_id_stays_with_its_tracker() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let (with_id, _) = recording_tracker("d8:intervali1800e5:peers0:10:tracker id3:abce");
+        let (other, seen) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let id = add(&engine, 1, &with_id).await;
+        until("started", || {
+            engine.export_torrent(id).unwrap().runtime.announce_count > 0
+        })
+        .await;
+        *engine.torrents.get(&id).unwrap().tiers.write() = vec![vec![other]];
+        let failed = engine
+            .announce_torrents(&[id], AnnounceEvent::None, Default::default())
+            .await;
+        assert!(failed.is_empty());
+        let seen = seen.lock();
+        assert!(!seen[0].contains("trackerid"), "{}", seen[0]);
+    }
+
+    #[tokio::test]
+    async fn only_the_oldest_libtorrent_clients_drop_leading_zeros() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        for r in engine.profiles.iter() {
+            let id = r.key().0.as_str();
+            if !id.starts_with("deluge@") && !id.starts_with("qbittorrent@") {
+                continue;
+            }
+            let padded = (0..300).all(|_| {
+                engine.identities.forget_info_hash(&[0; 20]);
+                let key = engine.announce_key(&r.spec, &[0; 20], AnnounceEvent::Started);
+                key.unwrap().len() == 8
+            });
+            let oldest = ["deluge@1.3.15", "qbittorrent@3.3.16"].contains(&id);
+            assert_eq!(padded, !oldest, "{id}");
+        }
+    }
+
+    fn meta(hash: u8, url: &str) -> MetainfoTorrent {
+        MetainfoTorrent {
             name: format!("t{hash}"),
             info_hash: hex::encode([hash; 20]),
             info_hash_bytes: [hash; 20],
@@ -1596,8 +2694,11 @@ mod tests {
             },
             size: 1 << 40,
             download_before_seed: false,
-        };
-        engine.add_torrent_metainfo(meta).await.unwrap()
+        }
+    }
+
+    async fn add(engine: &Engine, hash: u8, url: &str) -> TorrentId {
+        engine.add_torrent_metainfo(meta(hash, url)).await.unwrap()
     }
 
     async fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -1631,7 +2732,7 @@ mod tests {
             engine.export_torrent(id).unwrap().runtime.announce_count > 0
         })
         .await;
-        assert!(engine.torrent_uploaded(id) >= 5_000);
+        assert!(engine.export_torrent(id).unwrap().uploaded >= Some(5_000));
     }
 
     #[tokio::test]
@@ -1741,6 +2842,11 @@ mod tests {
         let stuck = add(&engine, 2, &silent_tracker()).await;
         // Dropping the call is what a closed browser tab does.
         let ids = [healthy, stuck];
+        until("announced", || {
+            ids.iter()
+                .all(|id| engine.torrents.get(id).unwrap().state.lock().announced)
+        })
+        .await;
         let call = engine.remove_torrents(&ids);
         assert!(tokio::time::timeout(Duration::from_millis(500), call)
             .await

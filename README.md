@@ -4,7 +4,7 @@
 
 # sudoratio
 
-**A self-hosted BitTorrent tracker-protocol simulator and research toolkit, with a modern web UI.**
+**A self-hosted BitTorrent client simulator for testing trackers, with a modern web UI.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.95+-orange.svg?style=flat-square)](https://www.rust-lang.org)
@@ -17,7 +17,7 @@
 
 ---
 
-sudoratio announces `.torrent` files to their trackers using the request format of a chosen BitTorrent client, and reports **simulated** transfer statistics. It never transfers piece data, so the upload and download totals it reports do not correspond to real traffic. It also completes peer handshakes, inbound and outbound.
+sudoratio announces `.torrent` files to their trackers using the request format of a chosen BitTorrent client, and reports **simulated** transfer statistics. It never transfers piece data, so the upload and download totals it reports do not correspond to real traffic. It also completes peer handshakes, inbound and outbound, in plaintext or with protocol encryption (MSE/PE).
 
 It is built for studying the tracker protocol and for testing how a tracker handles inaccurate client reports. **Use it only with trackers you run or have permission to test.** See the [disclaimer](#disclaimer).
 
@@ -26,7 +26,7 @@ It is built for studying the tracker protocol and for testing how a tracker hand
 - **Single binary.** Rust server with the web UI embedded.
 - **Bandwidth simulation.** Configurable per-torrent speed ranges that respond to swarm state.
 - **Client profiles.** Declarative TOML, extensible at runtime.
-- **Presets.** Group torrents under separate client and bandwidth policies.
+- **Presets.** Group torrents under separate client and bandwidth policies. A torrent can also have its own client.
 - **Announce history.** Inspect recent tracker requests and responses per torrent.
 - **Embeddable core.** The engine is a standalone crate with no HTTP server or UI.
 
@@ -76,7 +76,8 @@ Peers connect on the `--peer-listen` port, which must be reachable through your 
 | [27](https://www.bittorrent.org/beps/bep_0027.html) | Private torrents | By design | Peers come only from trackers, for every torrent. |
 | [5](https://www.bittorrent.org/beps/bep_0005.html), [11](https://www.bittorrent.org/beps/bep_0011.html), [14](https://www.bittorrent.org/beps/bep_0014.html) | DHT, PEX, local discovery | No | |
 | [9](https://www.bittorrent.org/beps/bep_0009.html) | Magnet links and metadata | No | Needs a `.torrent` file. |
-| [15](https://www.bittorrent.org/beps/bep_0015.html), [48](https://www.bittorrent.org/beps/bep_0048.html) | UDP trackers, scrape | No | Swarm counts come from announce responses. |
+| [15](https://www.bittorrent.org/beps/bep_0015.html) | UDP trackers | No | |
+| [48](https://www.bittorrent.org/beps/bep_0048.html) | Scrape | HTTP(S) only | Sent by the Transmission profiles, when an announce response lacks the swarm counts. |
 | [29](https://www.bittorrent.org/beps/bep_0029.html), [52](https://www.bittorrent.org/beps/bep_0052.html) | uTP, BitTorrent v2 | No | v2-only torrents are rejected. |
 
 [Protocol behaviour](docs/protocol.md) covers announce timing, the bandwidth model, peer connections and known limitations.
@@ -85,7 +86,7 @@ Peers connect on the `--peer-listen` port, which must be reachable through your 
 
 A profile defines how announces are formatted: peer ID, tracker key, query parameters, headers and URL encoding. Profile IDs use the form `client@version`.
 
-The bundled profiles are in [`profile/bundled/files`](sudoratio-core/src/profile/bundled/files). Each file holds a base config and a `[[variant]]` block per version that overrides only what changed. Use them as examples for your own, which you can register with `POST /api/v1/clients`.
+The bundled profiles are in [`profile/bundled/files`](sudoratio-core/src/profile/bundled/files). Each version can inherit from another and set only what changed. Add your own on the Clients page or with the [API](docs/api.md#client-profiles); the [client file reference](docs/configuration.md#client-files) lists every setting.
 
 ## HTTP API
 

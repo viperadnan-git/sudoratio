@@ -6,24 +6,19 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use parking_lot::Mutex;
-use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify, RwLock, Semaphore};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify, Semaphore};
 
-use crate::announce::identity::{
-    resolve_with_policy, AnnounceIdentities, Policy, PERSISTENT_KEY_IDLE_TTL,
-};
-use crate::announce::public_ip::TrackerReportedIpCache;
+use crate::announce::identity::AnnounceIdentities;
+use crate::announce::route::Route;
 use crate::bandwidth::BandwidthDispatcher;
 use crate::config::EngineConfig;
-use crate::profile::{
-    apply_key_case, generate_key_material, generate_peer_id_once, ClientProfileSpec,
-};
+use crate::profile::{generate_key, generate_peer_id, ClientProfileSpec, PeerId};
 use crate::scheduler::delay_queue::DelayQueue;
 use crate::torrent::TorrentEntry;
 use crate::torrent::{
     AnnounceEvent, AnnounceTrace, ClientProfileId, Torrent, TorrentId, TorrentRuntime,
     TorrentState, TrackersHttp,
 };
-use crate::SudoratioError;
 
 pub(crate) struct ClientProfileRecord {
     pub(crate) spec: Arc<ClientProfileSpec>,
@@ -42,9 +37,12 @@ pub struct Engine {
     pub(crate) db: crate::persistence::Persistence,
     pub(crate) data_dir: Option<std::path::PathBuf>,
     pub(crate) profiles: DashMap<ClientProfileId, Arc<ClientProfileRecord>>,
-    pub(crate) active_profile: RwLock<Option<ClientProfileId>>,
+    /// Held while a client file is read, changed and saved.
+    pub(crate) client_edits: tokio::sync::Mutex<()>,
     pub(crate) torrents: DashMap<TorrentId, TorrentEntry>,
-    pub(crate) http: reqwest::Client,
+    pub(crate) direct: Arc<Route>,
+    /// By proxy URL. Emptied when a preset changes its proxy.
+    pub(crate) proxied: DashMap<String, Arc<Route>>,
     pub(crate) bandwidth: Arc<BandwidthDispatcher>,
     /// Set once on shutdown so the orchestrator loop can break out cleanly.
     pub(crate) shutting_down: AtomicBool,
@@ -55,10 +53,8 @@ pub struct Engine {
     pub(crate) announce_inflight: AtomicUsize,
     /// Wakes the seeding orchestrator when the announce delay queue gains or advances a deadline.
     pub(crate) orchestrator_notify: Arc<Notify>,
-    /// All `peer_id` and tracker `key` caches; honour `RefreshOnPolicy` per profile.
+    /// All `peer_id` and tracker `key` caches; `renew` in the profile says how long they last.
     pub(crate) identities: AnnounceIdentities,
-    /// Resolved public IP for announce `{ip}` / `{ipv6}` placeholders (HTTP providers + cache).
-    pub(crate) tracker_reported_ip: Mutex<TrackerReportedIpCache>,
     /// Optional fan-out for announce traces (set by the embedder to persist or stream history).
     /// `None` means traces are dropped after the engine reads what it needs from them.
     pub(crate) announce_sink: Mutex<Option<mpsc::UnboundedSender<(TorrentId, AnnounceTrace)>>>,
@@ -74,80 +70,37 @@ pub(crate) struct SeedingState {
 }
 
 impl Engine {
-    /// Public IP for announce query placeholders, resolved when the active profile's `query`
-    /// contains `{ip}` or `{ipv6}`.
-    pub(crate) async fn resolve_tracker_reported_ip_for_query(
-        &self,
-        query: &str,
-    ) -> Option<std::net::IpAddr> {
-        crate::announce::public_ip::resolve_tracker_reported_ip(
-            &self.http,
-            &self.tracker_reported_ip,
-            query,
-        )
-        .await
-    }
-
-    /// Drop all cached `peer_id` / `key` material; call when switching the active profile.
-    pub(crate) fn clear_announce_identity_caches(&self) {
-        self.identities.clear();
-    }
-
-    /// Resolve `peer_id` honouring the profile's `peer_id_generator.refresh_on` policy.
-    pub(crate) fn resolve_announce_peer_id(
+    pub(crate) fn announce_peer_id(
         &self,
         client: &ClientProfileSpec,
         info_hash: &[u8; 20],
         event: AnnounceEvent,
-    ) -> Result<crate::profile::PeerId, SudoratioError> {
-        let pool = &self.identities.peer_random_pool;
-        let alg = &client.peer_id_generator.algorithm;
-        resolve_with_policy(
-            &self.identities.peer_id,
-            &Policy {
-                policy: client.peer_id_generator.refresh_on,
-                refresh_every_secs: client.peer_id_generator.refresh_every_secs,
-                persistent_idle_ttl: None,
-            },
-            info_hash,
-            event,
-            "peerIdGenerator",
-            || generate_peer_id_once(alg, pool),
-        )
+    ) -> PeerId {
+        let spec = &client.peer_id;
+        let ids = &self.identities.peer_id;
+        ids.get(info_hash, event, spec.renew, || generate_peer_id(spec))
     }
 
-    /// Resolve tracker `key` honoring `.client` `keyGenerator.refreshOn`.
-    pub(crate) fn resolve_announce_key(
+    /// The tracker `key`, if the client sends one.
+    pub(crate) fn announce_key(
         &self,
         client: &ClientProfileSpec,
         info_hash: &[u8; 20],
         event: AnnounceEvent,
-    ) -> Result<Option<String>, SudoratioError> {
-        let Some(kg) = client.key_generator.as_ref() else {
-            return Ok(None);
-        };
-        let alg = &kg.algorithm;
-        let key_case = kg.key_case.clone();
-        resolve_with_policy(
-            &self.identities.key,
-            &Policy {
-                policy: kg.refresh_on,
-                refresh_every_secs: kg.refresh_every_secs,
-                persistent_idle_ttl: Some(PERSISTENT_KEY_IDLE_TTL),
-            },
-            info_hash,
-            event,
-            "keyGenerator",
-            || {
-                let raw = generate_key_material(alg)?;
-                Ok(apply_key_case(&raw, key_case.as_deref()))
-            },
-        )
-        .map(Some)
-    }
-
-    pub(crate) fn torrent_uploaded(&self, tid: TorrentId) -> u64 {
-        self.torrents.get(&tid).map(|e| e.uploaded()).unwrap_or(0)
+    ) -> Option<String> {
+        let spec = client.key.as_ref()?;
+        if spec.keep_on_restart {
+            if let Some(e) = self.torrents.get(&TorrentId(*info_hash)) {
+                let key = e.with_state(|s| {
+                    s.tracker_key
+                        .get_or_insert_with(|| generate_key(spec))
+                        .clone()
+                });
+                return Some(key);
+            }
+        }
+        let keys = &self.identities.key;
+        Some(keys.get(info_hash, event, spec.renew, || generate_key(spec)))
     }
 
     /// Forward an announce trace to the embedder sink (optional) and persist to SQLite.
@@ -170,6 +123,8 @@ impl Engine {
             id,
             info_hash: e.info_hash.as_ref().map(|s| s.to_string()),
             preset_id: e.preset_id(),
+            client: snap.client.map(|c| c.id.clone()),
+            own_client: snap.own_client,
             name: e.name.to_string(),
             size: Some(e.size),
             downloaded: Some(e.downloaded()),
@@ -204,6 +159,7 @@ impl Engine {
                 last_min_interval_seconds: snap.last_min_interval_seconds,
                 last_successful_announce_unix_ms: snap.last_successful_announce_unix_ms,
                 consecutive_fails: snap.consecutive_fails,
+                tracker_key: snap.tracker_key,
             },
         }
     }
@@ -265,12 +221,14 @@ impl Engine {
             .filter(|r| r.lifecycle().is_active())
             .map(|r| *r.key())
             .collect();
+        let mut freed_slot = false;
         stopped.retain(|&tid| {
             crate::scheduler::pause_reason(self, tid).is_some_and(|reason| {
+                freed_slot = true;
                 crate::scheduler::slots::leave_swarm(self, tid, TorrentState::Stopped(reason))
             })
         });
-        if !stopped.is_empty() {
+        if freed_slot {
             self.settle(stopped).await;
         }
     }

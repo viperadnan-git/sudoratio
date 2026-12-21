@@ -7,11 +7,11 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use super::handshake::{Handshake, HANDSHAKE_LEN};
+use super::mse::Conn;
 use crate::state::Engine;
 use crate::torrent::TorrentId;
 
@@ -20,37 +20,34 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 /// 180s — past `peer_timeout=120s`, so the peer disconnects us first.
 const IDLE_CAP: Duration = Duration::from_secs(180);
 
-pub async fn handle_connection(mut stream: TcpStream, engine: Arc<Engine>) -> io::Result<()> {
+pub async fn handle_connection(stream: TcpStream, engine: Arc<Engine>) -> io::Result<()> {
     let _ = stream.set_nodelay(true);
 
-    let mut hs_buf = [0u8; HANDSHAKE_LEN];
-    timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut hs_buf))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "handshake timeout"))??;
-    let peer_hs = Handshake::decode(&hs_buf)?;
+    let (mut conn, peer_hs) = timeout(HANDSHAKE_TIMEOUT, async {
+        let mut conn = Conn::accept(stream, |is_wanted| {
+            let found = engine.torrents.iter().find(|t| is_wanted(&t.key().0));
+            found.map(|t| t.key().0)
+        })
+        .await?;
+        let mut hs_buf = [0u8; HANDSHAKE_LEN];
+        conn.read_exact(&mut hs_buf).await?;
+        Ok::<_, io::Error>((conn, Handshake::decode(&hs_buf)?))
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "handshake timeout"))??;
 
     let tid = TorrentId(peer_hs.info_hash);
     if !engine.torrents.contains_key(&tid) {
         return Ok(());
     }
 
-    let Some(our_peer_id) = engine.resolve_inbound_peer_id(&peer_hs.info_hash).await else {
+    let Some(our_peer_id) = engine.handshake_peer_id(&peer_hs.info_hash) else {
         return Ok(());
     };
     let our_hs = Handshake::new(peer_hs.info_hash, our_peer_id);
-    stream.write_all(&our_hs.encode()).await?;
+    conn.write_all(&our_hs.encode()).await?;
 
     // Drain reads (avoid TCP backpressure) but never write again.
-    let (mut rd, _wr) = stream.into_split();
-    let mut scratch = vec![0u8; 16 * 1024];
-    let _ = timeout(IDLE_CAP, async {
-        loop {
-            match rd.read(&mut scratch).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => continue,
-            }
-        }
-    })
-    .await;
+    let _ = timeout(IDLE_CAP, conn.drain()).await;
     Ok(())
 }

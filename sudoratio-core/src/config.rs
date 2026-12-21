@@ -4,6 +4,9 @@ use std::time::Duration;
 
 /// reqwest has no request timeout of its own, and a few silent trackers would block all announces.
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_MAX_REDIRECTS: usize = 10;
+/// Built in, so it is always there to fall back to.
+pub(crate) const DEFAULT_CLIENT: &str = "deluge@2.2.0";
 
 #[derive(Debug, Clone, Default)]
 pub struct HttpTrackerConfig {
@@ -17,21 +20,29 @@ pub struct HttpTrackerConfig {
 }
 
 impl HttpTrackerConfig {
-    pub(crate) fn build_reqwest_client(&self) -> reqwest::Client {
-        let request_timeout = self
+    pub(crate) fn request_timeout(&self) -> Duration {
+        let secs = self
             .request_timeout_secs
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT_SECS);
+        Duration::from_secs(secs.max(1))
+    }
+
+    pub(crate) fn redirect_limit(&self) -> usize {
+        self.max_redirects.unwrap_or(DEFAULT_MAX_REDIRECTS).max(1)
+    }
+
+    /// Does not follow redirects; `send_announce_get` does.
+    pub(crate) fn client_builder(&self) -> reqwest::ClientBuilder {
         let mut b = reqwest::Client::builder()
             .tcp_nodelay(true)
-            .timeout(Duration::from_secs(request_timeout.max(1)));
+            .http1_title_case_headers()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(self.request_timeout());
         if let Some(secs) = self.connect_timeout_secs {
             b = b.connect_timeout(Duration::from_secs(secs.max(1)));
         }
         if let Some(n) = self.max_idle_per_host {
             b = b.pool_max_idle_per_host(n.max(1));
-        }
-        if let Some(n) = self.max_redirects {
-            b = b.redirect(reqwest::redirect::Policy::limited(n.max(1)));
         }
         if let Some(secs) = self.tcp_keepalive_secs {
             b = b.tcp_keepalive(Some(Duration::from_secs(secs.max(1))));
@@ -39,7 +50,7 @@ impl HttpTrackerConfig {
         if let Some(secs) = self.pool_idle_timeout_secs {
             b = b.pool_idle_timeout(Some(Duration::from_secs(secs.max(1))));
         }
-        b.build().expect("reqwest tracker client")
+        b
     }
 }
 
@@ -47,6 +58,8 @@ impl HttpTrackerConfig {
 /// lives per-preset in [`crate::preset::PresetPolicy`].
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
+    /// `client@version` for torrents that neither have a client nor get one from their preset.
+    pub default_client: String,
     pub announce_port: Option<u16>,
     pub bandwidth_tick_ms: u64,
     pub http_tracker: HttpTrackerConfig,
@@ -60,6 +73,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
+            default_client: DEFAULT_CLIENT.into(),
             announce_port: None,
             bandwidth_tick_ms: 5000,
             http_tracker: HttpTrackerConfig::default(),

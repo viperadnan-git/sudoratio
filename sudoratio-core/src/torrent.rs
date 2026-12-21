@@ -6,6 +6,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub struct ClientProfileId(pub String);
 
 impl ClientProfileId {
+    pub(crate) fn new(client: &str, version: &str) -> Self {
+        Self(format!("{client}@{version}"))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -70,8 +74,9 @@ pub struct ClientProfileSummary {
     pub client: String,
     /// Variant version (the part after `@`).
     pub version: String,
-    pub active: bool,
-    /// Display label. Falls back to `"{client} {version}"`.
+    /// Used by torrents that neither have a client nor get one from their preset.
+    pub default: bool,
+    /// The `name` of the client.
     pub name: String,
     /// `false` for bundled profiles (compiled into the binary, read-only).
     pub editable: bool,
@@ -333,6 +338,7 @@ pub struct TorrentRuntime {
     pub last_min_interval_seconds: u32,
     pub last_successful_announce_unix_ms: u64,
     pub consecutive_fails: u32,
+    pub tracker_key: Option<String>,
 }
 
 impl Default for TorrentRuntime {
@@ -346,6 +352,7 @@ impl Default for TorrentRuntime {
             last_min_interval_seconds: 0,
             last_successful_announce_unix_ms: 0,
             consecutive_fails: 0,
+            tracker_key: None,
         }
     }
 }
@@ -399,14 +406,15 @@ pub struct Torrent {
     /// Lower runs first when promoting from `Queued`; stable across pause/resume.
     pub queue_position: u32,
     /// Owning preset id (`default` for the built-in).
-    #[serde(default = "default_preset_id_str")]
     pub preset_id: String,
+    /// The client it announces as, `client@version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// The client chosen for this torrent. Without one it follows its preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_client: Option<String>,
     #[serde(skip, default)]
     pub runtime: TorrentRuntime,
-}
-
-fn default_preset_id_str() -> String {
-    crate::preset::DEFAULT_PRESET_ID.into()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -433,10 +441,15 @@ pub struct HealthStatus {
 }
 // --- in-memory torrent state owned by the engine ----------------------------
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+
+use crate::announce::route::Route;
+use crate::announce::scrape::ScrapeTimer;
+use crate::profile::ClientProfileSpec;
 
 /// Identity (`name`, `info_hash`, `http_tracker_urls`, `size`, `download_first`) is immutable for
 /// the lifetime of the torrent. The high-frequency `uploaded` counter stays atomic because the
@@ -463,7 +476,7 @@ pub(crate) struct TorrentEntry {
     pub(crate) policy: parking_lot::RwLock<Arc<arc_swap::ArcSwap<crate::preset::PresetPolicy>>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct TorrentMutable {
     pub left: u64,
     pub state: TorrentState,
@@ -485,6 +498,26 @@ pub(crate) struct TorrentMutable {
     /// Its `stopped` is not done yet. It must not start before that, or the tracker would see
     /// `started` first and drop it.
     pub leaving: bool,
+    /// Announced since it last got a slot, so the tracker is owed a `stopped`.
+    pub announced: bool,
+    /// Uploaded and downloaded totals when it last got a slot. Trackers are told what came after
+    /// that, as real clients start from zero with every `started`.
+    pub session_start: (u64, u64),
+    /// The client trackers know it by. It must not change while they are owed a `stopped`:
+    /// only `Engine::adopt_client` sets it.
+    pub client: Option<Arc<ClientProfileSpec>>,
+    /// `client@version` chosen for this torrent. Without one it follows its preset.
+    pub own_client: Option<String>,
+    /// Counts the times it got a slot.
+    pub session: u32,
+    /// How this session's last announce went out. Its `stopped` goes the same way, so that a
+    /// new preset's proxy, or none, is not linked to the old identity.
+    pub route: Option<Arc<Route>>,
+    /// The `key` of a client that keeps it across restarts.
+    pub tracker_key: Option<String>,
+    pub scrape: ScrapeTimer,
+    /// `tracker id` per announce URL. Lost on restart, like a real client's session.
+    pub tracker_ids: HashMap<String, Vec<u8>>,
 }
 
 impl TorrentMutable {
@@ -492,9 +525,41 @@ impl TorrentMutable {
     pub(crate) fn is_ready(&self) -> bool {
         self.state == TorrentState::Queued && !self.leaving
     }
+
+    /// Whether trackers still know it as they did when a request of `session` went out as
+    /// `client`. If not, the answer says nothing about the new identity.
+    pub(crate) fn same_identity(&self, session: u32, client: &ClientProfileSpec) -> bool {
+        let same_client = self.client.as_ref().is_some_and(|c| c.looks_like(client));
+        self.session == session && same_client
+    }
+
+    /// Missing leechers counts as zero.
+    pub(crate) fn note_leechers(&mut self, leechers: Option<u32>) {
+        if leechers.unwrap_or(0) > 0 {
+            self.zero_leechers_since = None;
+        } else if self.zero_leechers_since.is_none() {
+            self.zero_leechers_since = Some(crate::announce::unix_millis_now());
+        }
+    }
 }
 
 impl TorrentEntry {
+    /// Call before announcing. Checks and marks under one lock, so a pause either prevents the
+    /// announce or knows to follow it with a `stopped`. Returns the session, or
+    /// `None` if the torrent is not active.
+    pub(crate) fn begin_announce(&self) -> Option<u32> {
+        let mut s = self.state.lock();
+        let active = s.state.is_active();
+        s.announced |= active;
+        active.then_some(s.session)
+    }
+
+    /// Whether the announce that began in `session` still counts.
+    pub(crate) fn in_session(&self, session: u32) -> bool {
+        let s = self.state.lock();
+        s.state.is_active() && s.session == session
+    }
+
     pub(crate) fn uploaded(&self) -> u64 {
         self.uploaded.load(Ordering::Relaxed)
     }
@@ -544,7 +609,7 @@ impl TorrentEntry {
         tiers.get(tier).and_then(|t| t.get(intra)).cloned()
     }
 
-    /// (tier_index, intra_index) — for trace/persistence. Encodes as a flat index for legacy code.
+    /// (tier_index, intra_index)
     pub(crate) fn tracker_position(&self) -> (usize, usize) {
         let s = self.state.lock();
         (s.tier_index, s.intra_index)
@@ -628,6 +693,15 @@ impl TorrentEntry {
         } else {
             0
         }
+    }
+
+    /// Uploaded and downloaded since it last got a slot: what the tracker is told.
+    pub(crate) fn session_totals(&self) -> (u64, u64) {
+        let (up, down) = self.state.lock().session_start;
+        (
+            self.uploaded().saturating_sub(up),
+            self.downloaded().saturating_sub(down),
+        )
     }
 
     pub(crate) fn left(&self) -> u64 {

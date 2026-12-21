@@ -10,44 +10,46 @@ pub(crate) fn dir_for(data_dir: &Path) -> PathBuf {
     data_dir.join(SUBDIR)
 }
 
-fn validate_client(client: &str) -> Result<()> {
+pub(crate) fn path_for(data_dir: &Path, client: &str) -> PathBuf {
+    dir_for(data_dir).join(format!("{client}.toml"))
+}
+
+pub(crate) fn validate_client(client: &str) -> Result<()> {
     if client.is_empty() {
-        anyhow::bail!("client name is empty");
+        anyhow::bail!("`client` can't be empty");
     }
     if !client
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     {
-        anyhow::bail!("client name {client:?} contains characters outside [A-Za-z0-9._-]");
+        anyhow::bail!("The client name {client:?} can only have letters, digits, dots, hyphens and underscores");
     }
     Ok(())
 }
 
 pub(crate) async fn save(data_dir: &Path, client: &str, toml_str: &str) -> Result<()> {
     validate_client(client)?;
-    let dir = dir_for(data_dir);
-    tokio::fs::create_dir_all(&dir)
+    let path = path_for(data_dir, client);
+    let written = async {
+        let dir = dir_for(data_dir);
+        tokio::fs::create_dir_all(&dir).await?;
+        let tmp = dir.join(format!(".{client}.toml.tmp"));
+        tokio::fs::write(&tmp, toml_str).await?;
+        tokio::fs::rename(&tmp, &path).await
+    };
+    written
         .await
-        .with_context(|| format!("create clients dir {}", dir.display()))?;
-    let final_path = dir.join(format!("{client}.toml"));
-    let tmp = dir.join(format!(".{client}.toml.tmp"));
-    tokio::fs::write(&tmp, toml_str)
-        .await
-        .with_context(|| format!("write {}", tmp.display()))?;
-    tokio::fs::rename(&tmp, &final_path)
-        .await
-        .with_context(|| format!("rename {} -> {}", tmp.display(), final_path.display()))?;
-    Ok(())
+        .map_err(|e| anyhow::anyhow!("Could not save {}: {e}", path.display()))
 }
 
 /// Returns whether the file existed.
 pub(crate) async fn delete(data_dir: &Path, client: &str) -> Result<bool> {
     validate_client(client)?;
-    let path = dir_for(data_dir).join(format!("{client}.toml"));
+    let path = path_for(data_dir, client);
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("remove {}", path.display())),
+        Err(e) => anyhow::bail!("Could not delete {}: {e}", path.display()),
     }
 }
 

@@ -6,6 +6,7 @@
 
 import { Check } from "lucide-react";
 
+import { ClientSelect } from "@/components/client-select";
 import { CardDescription, CardTitle } from "@/components/ui/card";
 import {
   Field,
@@ -15,16 +16,27 @@ import {
 } from "@/components/ui/field";
 import { InlineEdit } from "@/components/ui/inline-edit";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
-import { clientLabel, clientName, groupByClient } from "@/lib/clients";
+import { clientLabel } from "@/lib/clients";
 import { useFieldContext } from "@/lib/form-contexts";
 import { isHexColor, PRESET_SWATCHES } from "@/lib/preset-colors";
+import {
+  formatProxy,
+  hasLogin,
+  PROXY_TYPES,
+  type Proxy as ProxyParts,
+  parseProxy,
+  withAddress,
+} from "@/lib/proxy";
 import { useProfiles } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -298,68 +310,126 @@ function NativeColorTile({
 
 /* ───────────────────────── Client profile picker ──────────────────── */
 
-export function ClientProfileField() {
+export function ClientProfileField({
+  label = "Client",
+  hint = "What trackers see: the peer ID, key and headers.",
+  required,
+}: {
+  label?: string;
+  hint?: string;
+  /** Leaves out the choice of the default client. */
+  required?: boolean;
+}) {
   const field = useFieldContext<string | null>();
-  const value = field.state.value;
   const { data: profiles } = useProfiles();
-  const list = profiles ?? [];
-
-  const clients = groupByClient(list);
-
-  const selected = value ? list.find((p) => p.id === value) : null;
-  const selectedClient = selected?.client ?? "";
-  const variantsOf = (client: string) =>
-    clients.find((c) => c.client === client)?.variants ?? [];
-
-  const defaultActive = list.find((p) => p.active);
-  const defaultLabel = defaultActive
-    ? `Active client (${clientLabel(defaultActive)})`
-    : "Active client";
-
-  const onClientChange = (client: string) => {
-    if (!client) {
-      field.handleChange(null);
-      return;
-    }
-    const first = variantsOf(client)[0];
-    if (first) field.handleChange(first.id);
-  };
-
+  const fallback = profiles?.find((p) => p.default);
   return (
     <div className="flex flex-col gap-3 px-4 py-5 md:flex-row md:px-5 md:items-center md:justify-between">
       <div className="min-w-0 flex-1">
-        <CardTitle>Client</CardTitle>
-        <CardDescription className="mt-1">
-          What trackers see: the peer ID, key and headers.
-        </CardDescription>
+        <CardTitle>{label}</CardTitle>
+        <CardDescription className="mt-1">{hint}</CardDescription>
       </div>
-      <div className="flex min-w-0 gap-2">
-        <NativeSelect
-          value={value === null ? "" : selectedClient}
-          onChange={(e) => onClientChange(e.currentTarget.value)}
-          className="flex-1 md:w-72 md:flex-none"
-          aria-label="Client"
-        >
-          <option value="">{defaultLabel}</option>
-          {clients.map(({ client }) => (
-            <option key={client} value={client}>
-              {clientName(client)}
-            </option>
-          ))}
-        </NativeSelect>
-        {selectedClient && (
+      <ClientSelect
+        value={field.state.value}
+        onChange={field.handleChange}
+        emptyLabel={
+          required
+            ? undefined
+            : fallback
+              ? `Default client (${clientLabel(fallback)})`
+              : "Default client"
+        }
+        className="md:w-104"
+      />
+    </div>
+  );
+}
+
+export function ProxyField() {
+  const field = useFieldContext<string | null>();
+  const proxy = parseProxy(field.state.value);
+  const { isValid, isBlurred, errors } = field.state.meta;
+  // Choosing a type leaves the address empty; that is no mistake yet.
+  const isInvalid = !isValid && (isBlurred || !!proxy.address);
+  const set = (p: ProxyParts) => field.handleChange(formatProxy(p));
+  const id = (part: string) => `${field.name}-${part}`;
+
+  return (
+    <div className="px-4 py-5 md:px-5">
+      <CardTitle>Proxy</CardTitle>
+      <CardDescription className="mt-1">
+        {proxy.scheme
+          ? "Trackers see the proxy’s address. Connections to peers are off, so they can’t see yours."
+          : "Hides this server’s address from trackers."}
+      </CardDescription>
+      <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-[11rem_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+        <Field className="col-span-2 gap-1.5 md:col-span-1">
+          <FieldLabel htmlFor={id("type")}>Type</FieldLabel>
           <NativeSelect
-            value={value ?? ""}
-            onChange={(e) => field.handleChange(e.currentTarget.value)}
-            className="w-28"
-            aria-label="Version"
+            id={id("type")}
+            value={proxy.scheme}
+            onChange={(e) => set({ ...proxy, scheme: e.currentTarget.value })}
           >
-            {variantsOf(selectedClient).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.version}
-              </option>
+            <NativeSelectOption value="">No proxy</NativeSelectOption>
+            {PROXY_TYPES.filter(
+              (t) => !t.local || t.scheme === proxy.scheme,
+            ).map((t) => (
+              <NativeSelectOption key={t.scheme} value={t.scheme}>
+                {t.label}
+              </NativeSelectOption>
             ))}
           </NativeSelect>
+        </Field>
+        <Field
+          data-invalid={isInvalid}
+          className="col-span-2 gap-1.5 md:not-last:col-span-1 md:last:col-span-3"
+        >
+          <FieldLabel htmlFor={id("address")}>Address or URL</FieldLabel>
+          <Input
+            id={id("address")}
+            inputMode="url"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder={
+              proxy.scheme ? "host:1080" : "host:1080, or paste a proxy URL"
+            }
+            aria-invalid={isInvalid}
+            aria-describedby={isInvalid ? id("error") : undefined}
+            value={proxy.address}
+            onBlur={field.handleBlur}
+            onChange={(e) => set(withAddress(proxy, e.currentTarget.value))}
+          />
+          {isInvalid && <FieldError id={id("error")} errors={errors} />}
+        </Field>
+        {proxy.scheme && hasLogin(proxy.scheme) && (
+          <>
+            <Field className="gap-1.5">
+              <FieldLabel htmlFor={id("user")}>Username</FieldLabel>
+              <Input
+                id={id("user")}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Optional"
+                value={proxy.user}
+                onChange={(e) => set({ ...proxy, user: e.currentTarget.value })}
+              />
+            </Field>
+            <Field className="gap-1.5">
+              <FieldLabel htmlFor={id("password")}>Password</FieldLabel>
+              <Input
+                id={id("password")}
+                type="password"
+                autoComplete="new-password"
+                placeholder="Optional"
+                value={proxy.password}
+                onChange={(e) =>
+                  set({ ...proxy, password: e.currentTarget.value })
+                }
+              />
+            </Field>
+          </>
         )}
       </div>
     </div>

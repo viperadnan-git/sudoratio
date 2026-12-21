@@ -6,6 +6,8 @@ pub(crate) mod public_ip;
 pub(crate) mod query;
 pub(crate) mod request;
 pub(crate) mod response;
+pub(crate) mod route;
+pub(crate) mod scrape;
 pub mod trace;
 
 use std::sync::atomic::Ordering;
@@ -158,23 +160,37 @@ impl Engine {
         self.announce_inflight.fetch_add(1, Ordering::Relaxed);
         let _inflight = AnnounceInflight(&self.announce_inflight);
 
-        let pid = self
-            .resolve_profile_for_torrent(torrent_id)
-            .await
-            .ok_or(SudoratioError::NoActiveClientProfile)?;
-        let spec = self
-            .profiles
-            .get(&pid)
-            .ok_or_else(|| SudoratioError::UnknownClientProfile(pid.clone()))?
-            .spec
-            .clone();
-        let client = spec.as_ref();
-
-        let (info_hash_bytes, tracker_idx, announce_base, downloaded, left) = {
+        let (
+            spec,
+            session,
+            info_hash_bytes,
+            tracker_idx,
+            announce_base,
+            tracker_id,
+            uploaded,
+            downloaded,
+            left,
+            route,
+        ) = {
             let ent = self
                 .torrents
                 .get(&torrent_id)
                 .ok_or(SudoratioError::TorrentNotFound)?;
+            let route = self.route(&ent.policy_snapshot());
+            let (spec, session, route) = {
+                let mut s = ent.state.lock();
+                // Its `stopped` went out while this one waited for a permit.
+                if event != AnnounceEvent::Stopped && !s.announced {
+                    return Err(SudoratioError::TorrentNotActive);
+                }
+                let route = match &s.route {
+                    Some(route) if event == AnnounceEvent::Stopped => route.clone(),
+                    _ => route?,
+                };
+                s.route = Some(route.clone());
+                (s.client.clone(), s.session, route)
+            };
+            let spec = spec.ok_or(SudoratioError::NoActiveClientProfile)?;
             let ih = *ent
                 .info_hash_bytes
                 .as_ref()
@@ -186,14 +202,14 @@ impl Engine {
                 return Err(SudoratioError::MissingAnnounceUrl);
             }
             let idx = ent.flat_tracker_index();
-            let dl = overrides.downloaded.unwrap_or_else(|| ent.downloaded());
+            let (session_up, session_down) = ent.session_totals();
+            let up = overrides.uploaded.unwrap_or(session_up);
+            let dl = overrides.downloaded.unwrap_or(session_down);
             let le = overrides.left.unwrap_or_else(|| ent.left());
-            (ih, idx, base, dl, le)
+            let tracker_id = ent.state.lock().tracker_ids.get(&base).cloned();
+            (spec, session, ih, idx, base, tracker_id, up, dl, le, route)
         };
-
-        let uploaded = overrides
-            .uploaded
-            .unwrap_or_else(|| self.torrent_uploaded(torrent_id));
+        let client = spec.as_ref();
 
         let bound = self
             .listening_port
@@ -204,11 +220,9 @@ impl Engine {
         } else {
             crate::DEFAULT_ANNOUNCE_PORT
         });
-        let peer_id = self.resolve_announce_peer_id(client, &info_hash_bytes, event)?;
-        let tracker_key = self.resolve_announce_key(client, &info_hash_bytes, event)?;
-        let public_ip = self
-            .resolve_tracker_reported_ip_for_query(&client.query)
-            .await;
+        let peer_id = self.announce_peer_id(client, &info_hash_bytes, event);
+        let tracker_key = self.announce_key(client, &info_hash_bytes, event);
+        let public_ip = public_ip::resolve_tracker_reported_ip(&route, &client.query).await;
         let params = AnnounceRequestParams {
             port,
             uploaded,
@@ -221,6 +235,7 @@ impl Engine {
             info_hash: &info_hash_bytes,
             peer_id: &peer_id,
             tracker_key: tracker_key.as_deref(),
+            tracker_id: tracker_id.as_deref(),
             params,
             public_ip,
         })?;
@@ -230,8 +245,14 @@ impl Engine {
         tracing::debug!(%url, "announce GET");
 
         // Pauses and deletes wait for this one, so a silent tracker must not hold it open.
-        let timeout = (event == AnnounceEvent::Stopped).then_some(STOPPED_TIMEOUT);
-        let resp = match send_announce_get(&self.http, &url, &headers, timeout).await {
+        let cfg = self.config.load_full();
+        let timeout = if event == AnnounceEvent::Stopped {
+            STOPPED_TIMEOUT
+        } else {
+            cfg.http_tracker.request_timeout()
+        };
+        let redirects = cfg.http_tracker.redirect_limit();
+        let resp = match send_announce_get(&route, &url, &headers, timeout, redirects).await {
             Ok(r) => r,
             Err(e) => {
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {
@@ -287,6 +308,7 @@ impl Engine {
         match parse_tracker_announce(&body) {
             Ok(p) => {
                 tracing::debug!(interval = p.interval, ?p.seeders, ?p.leechers, "announce parsed");
+                let (mut seeders, mut leechers) = (p.seeders, p.leechers);
                 // Never write the sent counters back: the live ones moved on meanwhile.
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {
                     e_ent.promote_current_tracker();
@@ -295,19 +317,24 @@ impl Engine {
                         s.last_successful_announce_unix_ms = unix_millis_now();
                         s.last_announce_interval_seconds = p.interval.max(1);
                         s.last_min_interval_seconds = p.min_interval.unwrap_or(0);
-                        if let Some(seeders) = p.seeders {
-                            s.last_seeders = Some(seeders);
+                        let same_identity = s.same_identity(session, client);
+                        // One left out later does not cancel it (BEP 3).
+                        if let Some(id) = p.tracker_id.filter(|_| same_identity) {
+                            s.tracker_ids.insert(announce_base.clone(), id);
                         }
-                        if let Some(leechers) = p.leechers {
-                            s.last_leechers = Some(leechers);
+                        if client.scrape {
+                            // Scrapes fill in what announces leave out.
+                            seeders = seeders.or(s.last_seeders);
+                            leechers = leechers.or(s.last_leechers);
                         }
-                        // Missing leechers counts as zero; matches `should_pause_no_leechers`.
-                        if p.leechers.unwrap_or(0) == 0 {
-                            if s.zero_leechers_since.is_none() {
-                                s.zero_leechers_since = Some(unix_millis_now());
-                            }
-                        } else {
-                            s.zero_leechers_since = None;
+                        s.last_seeders = seeders.or(s.last_seeders);
+                        s.last_leechers = leechers.or(s.last_leechers);
+                        s.note_leechers(leechers);
+                        if client.scrape && same_identity && event != AnnounceEvent::Stopped {
+                            let has_counts =
+                                p.seeders.is_some() && p.leechers.is_some() && p.has_downloads;
+                            s.scrape
+                                .after_announce(unix_millis_now() / 1000, has_counts);
                         }
                     });
                 }
@@ -321,8 +348,8 @@ impl Engine {
                 Ok(AnnounceOutcome {
                     announce_interval: Some(p.interval),
                     min_interval: p.min_interval,
-                    seeders: p.seeders,
-                    leechers: p.leechers,
+                    seeders,
+                    leechers,
                     peers: p.peers,
                 })
             }

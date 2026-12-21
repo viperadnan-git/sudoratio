@@ -25,7 +25,8 @@ export function sinceLast(
   prev: AnnounceTrace | undefined,
   key: "uploaded" | "downloaded" | "left",
 ): { bytes: number | null; speed: number | null } {
-  if (!prev) return { bytes: null, speed: null };
+  // Totals start from zero with every `started`.
+  if (!prev || a.event === "started") return { bytes: null, speed: null };
   const bytes = a.request.params[key] - prev.request.params[key];
   const seconds = (a.announced_at - prev.announced_at) / 1000;
   // Totals can be edited down and clocks set back; neither gives a speed.
