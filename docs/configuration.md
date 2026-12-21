@@ -32,6 +32,10 @@ These are saved to `config.json` and can be changed with `PATCH /api/v1/config`.
 
 The library is [reqwest](https://docs.rs/reqwest/latest/reqwest/struct.ClientBuilder.html).
 
+### Default client
+
+`default_client` is `deluge@2.2.0` until you change it on the Clients page, under Settings, or with the [API](api.md#changing-clients). It has no flag; the choice is saved in `config.json`. Presets and torrents that choose their own client don't use it.
+
 ## Presets
 
 Every torrent belongs to a preset. Changes apply to all of its torrents without a restart. Speeds are in KB/s (1 KB = 1000 bytes).
@@ -46,10 +50,8 @@ Every torrent belongs to a preset. Changes apply to all of its torrents without 
 | `pause_torrent_with_zero_leechers_grace` | `10800` | Seconds without leechers before stopping |
 | `min_swarm_seeders_to_seed` | `0` | Stop if the tracker reports fewer seeders; `0` turns it off |
 | `max_announce_jitter` | `8` | Up to this many random seconds added to each announce interval |
-| `client_profile_id` | none | Client profile, such as `qbittorrent@5.3.1`. None uses the active profile. |
+| `client_profile_id` | none | Client profile, such as `qbittorrent@5.3.1`. None uses the [default client](#default-client). |
 | `proxy` | none | [Proxy](#proxies) for tracker requests |
-
-The active profile is `deluge@2.2.0` at every start. To keep another one across restarts, set it on the preset.
 
 ### Proxies
 

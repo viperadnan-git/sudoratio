@@ -16,8 +16,7 @@ pub fn status_for(e: &SudoratioError) -> StatusCode {
         | SeedingAlreadyRunning
         | EngineShuttingDown
         | TorrentNotActive
-        | TorrentAlreadyExists(_)
-        | PresetClientMismatch => StatusCode::CONFLICT,
+        | TorrentAlreadyExists(_) => StatusCode::CONFLICT,
         Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         Json(_)
         | ClientProfileParse(_)

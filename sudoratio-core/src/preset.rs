@@ -170,6 +170,9 @@ pub struct PresetRollup {
     pub torrent_count: usize,
     pub active_count: usize,
     pub queued_count: usize,
+    /// Torrents without a client of their own, and how many of them are active.
+    pub follower_count: usize,
+    pub active_follower_count: usize,
     pub upload_speed_bps: u64,
     pub download_speed_bps: u64,
 }
@@ -206,8 +209,6 @@ pub enum PresetError {
     DeleteDefault,
     #[error("The preset {0:?} still has torrents. Move them to another preset first")]
     HasTorrents(String),
-    #[error("That preset uses a different client. Pick one with the same client, or delete the torrents first")]
-    ReassignClientMismatch,
 }
 
 fn now_ms() -> u64 {

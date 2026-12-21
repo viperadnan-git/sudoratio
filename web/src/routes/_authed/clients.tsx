@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { CodeEditor } from "@/components/code-editor";
 import { DiscardDialog } from "@/components/discard-dialog";
+import { ExistingTorrentsChoice } from "@/components/existing-torrents-choice";
 import { PageHeader } from "@/components/page-header";
 import { SaveConfirmDialog } from "@/components/save-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +50,7 @@ import {
   type Client,
   clientLabel,
   copyOfClient,
+  defaultClientSwitch,
   groupByClient,
   renumber,
 } from "@/lib/clients";
@@ -56,10 +58,11 @@ import {
   type ClientChange,
   clientSourceQuery,
   fetchClientVersion,
-  useActivateVariant,
   useChangeClient,
   useClientSource,
+  usePresets,
   useProfiles,
+  useUpdateConfig,
 } from "@/lib/queries";
 import type { ClientProfileSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -100,17 +103,18 @@ const FILE_HINT =
 function ClientsPage() {
   const profiles = useProfiles();
   const list = profiles.data ?? [];
-  const active = list.find((p) => p.active) ?? null;
+  const current = list.find((p) => p.default) ?? null;
 
-  const [pendingActivate, setPendingActivate] =
-    useState<ClientProfileSummary | null>(null);
+  const [newDefault, setNewDefault] = useState<ClientProfileSummary | null>(
+    null,
+  );
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [viewingClient, setViewingClient] = useState<Client | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
 
-  // Undefined until the user picks: the active client starts open. Null means collapsed.
+  // Undefined until the user picks: the default client starts open. Null means collapsed.
   const [picked, setPicked] = useState<string | null>();
-  const selectedClient = picked === undefined ? active?.client : picked;
+  const selectedClient = picked === undefined ? current?.client : picked;
 
   const clients = useMemo(() => groupByClient(list), [list]);
 
@@ -119,7 +123,7 @@ function ClientsPage() {
   const shown = clients.find((c) => c.client === lastSelected) ?? clients[0];
 
   const variantsProps = {
-    onActivate: setPendingActivate,
+    onMakeDefault: setNewDefault,
     onView: setViewingClient,
     onOpenEditor: setEditorTarget,
     onDelete: setDeleting,
@@ -130,13 +134,13 @@ function ClientsPage() {
       <PageHeader
         title="Clients"
         description={
-          active ? (
+          current ? (
             <>
               Trackers see{" "}
               <span className="text-foreground tabular-nums">
-                {clientLabel(active)}
+                {clientLabel(current)}
               </span>
-              , unless a preset has its own client.
+              , unless a preset or torrent has its own client.
             </>
           ) : (
             "The torrent client trackers see when you announce."
@@ -221,10 +225,10 @@ function ClientsPage() {
         </div>
       )}
 
-      <ActivateDialog
-        target={pendingActivate}
-        current={active}
-        onClose={() => setPendingActivate(null)}
+      <DefaultDialog
+        target={newDefault}
+        current={current}
+        onClose={() => setNewDefault(null)}
       />
       <DeleteDialog target={deleting} onClose={() => setDeleting(null)} />
       <ViewSourceDialog
@@ -251,7 +255,7 @@ function versionCount(c: Client): string {
 
 /** `shown` marks the client in the panel beside the list, which phones don't have. */
 function ClientButton({ c, shown }: { c: Client; shown: boolean }) {
-  const activeVariant = c.variants.find((p) => p.active);
+  const defaultVariant = c.variants.find((p) => p.default);
   return (
     <CollapsibleTrigger
       className={cn(
@@ -265,10 +269,10 @@ function ClientButton({ c, shown }: { c: Client; shown: boolean }) {
           {versionCount(c)}
         </span>
       </span>
-      {activeVariant && (
-        <Badge variant="success">
+      {defaultVariant && (
+        <Badge variant="success" title="Default client">
           <Check aria-hidden="true" />
-          {activeVariant.version}
+          {defaultVariant.version}
         </Badge>
       )}
       <ChevronDown
@@ -282,7 +286,7 @@ function ClientButton({ c, shown }: { c: Client; shown: boolean }) {
 function ClientVariants({
   c,
   className,
-  onActivate,
+  onMakeDefault,
   onView,
   onOpenEditor,
   onDelete,
@@ -290,7 +294,7 @@ function ClientVariants({
   c: Client;
   /** Applied to the version list. */
   className?: string;
-  onActivate: (p: ClientProfileSummary) => void;
+  onMakeDefault: (p: ClientProfileSummary) => void;
   onView: (c: Client) => void;
   onOpenEditor: (target: EditorTarget) => void;
   onDelete: (target: DeleteTarget) => void;
@@ -448,13 +452,17 @@ function ClientVariants({
                 </Button>
               </span>
             )}
-            {p.active ? (
+            {p.default ? (
               <Badge variant="success">
-                <Check aria-hidden="true" /> Active
+                <Check aria-hidden="true" /> Default
               </Badge>
             ) : (
-              <Button size="sm" variant="outline" onClick={() => onActivate(p)}>
-                Activate
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onMakeDefault(p)}
+              >
+                Make default
               </Button>
             )}
           </div>
@@ -466,7 +474,7 @@ function ClientVariants({
 
 /* ───────────────────────── dialogs ───────────────────────── */
 
-function ActivateDialog({
+function DefaultDialog({
   target,
   current,
   onClose,
@@ -475,33 +483,48 @@ function ActivateDialog({
   current: ClientProfileSummary | null;
   onClose: () => void;
 }) {
-  const activate = useActivateVariant();
+  const update = useUpdateConfig();
+  const { data: presets } = usePresets();
+  const { data: profiles } = useProfiles();
+  const [keep, setKeep] = useState(false);
+  useEffect(() => {
+    if (target) setKeep(false);
+  }, [target]);
+  const change = defaultClientSwitch(target ?? undefined, presets, profiles);
   const onConfirm = async () => {
     if (!target) return;
     try {
-      await activate.mutateAsync(target.id);
-      toast.success(`${clientLabel(target)} activated`);
-    } catch (e) {
-      toast.error(errorMessage(e, "Could not activate this version"));
-    } finally {
+      await update.mutateAsync({
+        default_client: target.id,
+        keep_clients: keep && !!change,
+      });
+      toast.success(`${clientLabel(target)} is now the default`);
       onClose();
+    } catch (e) {
+      toast.error(errorMessage(e, "Could not change the default client"));
     }
   };
-  const fmt = (p: ClientProfileSummary | null | undefined) =>
-    p ? clientLabel(p) : "—";
+  const fmt = (p: ClientProfileSummary | null) => (p ? clientLabel(p) : "—");
   const shown = useLast(target);
   return (
     <SaveConfirmDialog
       open={!!target}
       onOpenChange={(v) => !v && onClose()}
-      title="Activate this version?"
-      description="Trackers see it from the next announce. The choice lasts until the server restarts."
-      items={[{ key: "Client", from: fmt(current), to: fmt(shown) }]}
-      pending={activate.isPending}
-      confirmLabel="Activate"
-      pendingLabel="Activating…"
+      title={`Make ${fmt(shown)} the default?`}
+      description="Used by presets and torrents that don’t choose their own client."
+      items={[{ key: "Default client", from: fmt(current), to: fmt(shown) }]}
+      pending={update.isPending}
+      confirmLabel="Make default"
       onConfirm={onConfirm}
-    />
+    >
+      {change && (
+        <ExistingTorrentsChoice
+          change={change}
+          keep={keep}
+          onChange={setKeep}
+        />
+      )}
+    </SaveConfirmDialog>
   );
 }
 
@@ -519,8 +542,8 @@ function DeleteDialog({
   const name = version ? clientLabel(version) : client.name;
   const isLast = version && !client.hasBundled && client.variants.length === 1;
   const active = version
-    ? version.active
-    : client.variants.some((v) => v.active);
+    ? version.default
+    : client.variants.some((v) => v.default);
   const onConfirm = async () => {
     try {
       await change.mutateAsync(
@@ -546,8 +569,10 @@ function DeleteDialog({
           <DialogTitle>Delete {name}?</DialogTitle>
           <DialogDescription>
             {isLast && "This is its only version, so the client goes too. "}
-            {active && "It is active now, so the default client takes over. "}
-            Presets that use it switch to the active client. This cannot be
+            {active &&
+              "It is the default client, so Deluge 2.2.0 becomes the default. "}
+            Presets that use it go back to the default client, and torrents to
+            their preset’s. The active ones stop and start again. This cannot be
             undone.
           </DialogDescription>
         </DialogHeader>

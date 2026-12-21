@@ -15,6 +15,7 @@ JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](.
 | `POST` | `/torrents/resume` | Resume |
 | `POST` | `/torrents/delete` | Remove, with their announce history |
 | `POST` | `/torrents/preset` | Move to another preset: add `"preset_id"` |
+| `POST` | `/torrents/client` | Give torrents their own `client`, as `client@version`. `null` makes them follow their preset again |
 | `POST` | `/torrents/announce` | Announce now; they must be active |
 
 ### Listing torrents
@@ -32,7 +33,7 @@ JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](.
 
 ### Torrent actions
 
-The last five endpoints take a list, so one torrent is a list of one:
+The last six endpoints take a list, so one torrent is a list of one:
 
 ```json
 { "info_hashes": ["aabbccddeeff00112233445566778899aabbccdd"] }
@@ -58,8 +59,8 @@ A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`)
 | `POST` | `/presets` | Create: `name`, `color`, optional `id` and `policy` |
 | `GET` | `/presets/defaults` | Default policy |
 | `GET` | `/presets/{id}` | Get one |
-| `PATCH` | `/presets/{id}` | Change `name`, `color` or any [`policy` field](configuration.md#presets). `null` clears `client_profile_id` or `proxy` |
-| `DELETE` | `/presets/{id}` | Delete. Query: `reassign_to`, required if it has torrents |
+| `PATCH` | `/presets/{id}` | Change `name`, `color` or any [`policy` field](configuration.md#presets). `null` clears `client_profile_id` or `proxy`. See [`keep_clients`](#changing-clients) |
+| `DELETE` | `/presets/{id}` | Delete. Query: `reassign_to`, the preset its torrents move to; `default` if left out |
 
 ## Client profiles
 
@@ -72,11 +73,20 @@ A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`)
 | `GET` | `/clients/{client}/source` | Get its TOML, the bundled file if there is one |
 | `POST` | `/clients/{client}/versions` | Add a version to any client: `{"version": "...", "settings": "..."}` |
 | `GET` | `/clients/{client}/versions/{version}` | Get a version in the same form |
-| `PUT` | `/clients/{client}/versions/{version}` | Change a version you added. Presets follow a new version number |
-| `DELETE` | `/clients/{client}/versions/{version}` | Delete a version you added. Presets that used it go back to the active client |
-| `POST` | `/clients/variants/{id}/activate` | Make `client@version` the active profile until restart |
+| `PUT` | `/clients/{client}/versions/{version}` | Change a version you added. Whatever uses it follows a new version number |
+| `DELETE` | `/clients/{client}/versions/{version}` | Delete a version you added. Presets that used it go back to the default client, and torrents to that of their preset |
 
 `settings` is the TOML of one version without its `[version."…"]` header. The [client file reference](configuration.md#client-files) lists every setting. When you get a version, `starter` holds settings for a new version that inherits from it.
+
+### Changing clients
+
+A torrent announces as its `own_client`, else the client of its preset, else the `default_client` of the [engine settings](configuration.md#default-client). The `client` of a torrent is the one in use.
+
+An active torrent that gets another client [stops and starts again](protocol.md#announce-timing), and the request waits for that. To give a preset or the default a new client without changing the torrents that follow it, add `"keep_clients": true` next to the change. They get the client they had as their `own_client`:
+
+```json
+{ "default_client": "qbittorrent@5.3.1", "keep_clients": true }
+```
 
 ## Server
 
@@ -86,6 +96,6 @@ A manual announce takes an `event` (`none`, `started`, `stopped` or `completed`)
 | `GET` | `/stats` | Totals. Query: `preset_id`. The `*_secs` estimates are left out when nothing is pending, and `null` when stalled |
 | `GET` | `/system` | CPU, memory and data-disk usage, against container limits when set |
 | `GET` | `/config` | Current [engine settings](configuration.md#engine) |
-| `PATCH` | `/config` | Change them |
+| `PATCH` | `/config` | Change them. For `default_client`, see [`keep_clients`](#changing-clients) |
 | `GET` | `/config/defaults` | Default engine settings |
 | `POST` | `/diagnostics/connectivity` | Check that the peer port is reachable, through `ifconfig.co`. Optional `port` |

@@ -70,7 +70,8 @@ pub struct ClientProfileSummary {
     pub client: String,
     /// Variant version (the part after `@`).
     pub version: String,
-    pub active: bool,
+    /// Used by torrents that neither have a client nor get one from their preset.
+    pub default: bool,
     /// The `name` of the client.
     pub name: String,
     /// `false` for bundled profiles (compiled into the binary, read-only).
@@ -402,6 +403,12 @@ pub struct Torrent {
     pub queue_position: u32,
     /// Owning preset id (`default` for the built-in).
     pub preset_id: String,
+    /// The client it announces as, `client@version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// The client chosen for this torrent. Without one it follows its preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_client: Option<String>,
     #[serde(skip, default)]
     pub runtime: TorrentRuntime,
 }
@@ -437,6 +444,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::announce::scrape::ScrapeTimer;
+use crate::profile::ClientProfileSpec;
 
 /// Identity (`name`, `info_hash`, `http_tracker_urls`, `size`, `download_first`) is immutable for
 /// the lifetime of the torrent. The high-frequency `uploaded` counter stays atomic because the
@@ -490,6 +498,13 @@ pub(crate) struct TorrentMutable {
     /// Uploaded and downloaded totals when it last got a slot. Trackers are told what came after
     /// that, as real clients start from zero with every `started`.
     pub session_start: (u64, u64),
+    /// The client trackers know it by. It must not change while they are owed a `stopped`:
+    /// only `Engine::adopt_client` sets it.
+    pub client: Option<Arc<ClientProfileSpec>>,
+    /// `client@version` chosen for this torrent. Without one it follows its preset.
+    pub own_client: Option<String>,
+    /// Counts the times it got a slot.
+    pub session: u32,
     /// The `key` of a client that keeps it across restarts.
     pub tracker_key: Option<String>,
     pub scrape: ScrapeTimer,
@@ -515,12 +530,19 @@ impl TorrentMutable {
 
 impl TorrentEntry {
     /// Call before announcing. Checks and marks under one lock, so a pause either prevents the
-    /// announce or knows to follow it with a `stopped`. Returns whether the torrent is active.
-    pub(crate) fn begin_announce(&self) -> bool {
+    /// announce or knows to follow it with a `stopped`. Returns the session, or
+    /// `None` if the torrent is not active.
+    pub(crate) fn begin_announce(&self) -> Option<u32> {
         let mut s = self.state.lock();
         let active = s.state.is_active();
         s.announced |= active;
-        active
+        active.then_some(s.session)
+    }
+
+    /// Whether the announce that began in `session` still counts.
+    pub(crate) fn in_session(&self, session: u32) -> bool {
+        let s = self.state.lock();
+        s.state.is_active() && s.session == session
     }
 
     pub(crate) fn uploaded(&self) -> u64 {

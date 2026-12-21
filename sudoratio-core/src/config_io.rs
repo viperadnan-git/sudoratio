@@ -10,6 +10,7 @@ use crate::preset::present;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigResponse {
+    pub default_client: String,
     pub announce_port: Option<u16>,
     pub bandwidth_tick_ms: u64,
     pub max_concurrent_announces: usize,
@@ -24,6 +25,7 @@ pub struct ConfigResponse {
 impl From<&EngineConfig> for ConfigResponse {
     fn from(c: &EngineConfig) -> Self {
         Self {
+            default_client: c.default_client.clone(),
             announce_port: c.announce_port,
             bandwidth_tick_ms: c.bandwidth_tick_ms,
             max_concurrent_announces: c.max_concurrent_announces,
@@ -40,6 +42,7 @@ impl From<&EngineConfig> for ConfigResponse {
 impl ConfigResponse {
     pub fn into_core(self) -> EngineConfig {
         EngineConfig {
+            default_client: self.default_client,
             announce_port: self.announce_port,
             bandwidth_tick_ms: self.bandwidth_tick_ms.max(1),
             max_concurrent_announces: self.max_concurrent_announces,
@@ -58,6 +61,7 @@ impl ConfigResponse {
 
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct ConfigUpdate {
+    pub default_client: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub announce_port: Option<Option<u16>>,
     pub bandwidth_tick_ms: Option<u64>,
@@ -85,6 +89,7 @@ impl ConfigUpdate {
                 }
             };
         }
+        set!(default_client, cfg.default_client);
         set!(announce_port, cfg.announce_port);
         set!(max_concurrent_announces, cfg.max_concurrent_announces);
         set!(

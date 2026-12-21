@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use parking_lot::Mutex;
-use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify, RwLock, Semaphore};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify, Semaphore};
 
 use crate::announce::identity::AnnounceIdentities;
 use crate::announce::route::Route;
@@ -37,7 +37,6 @@ pub struct Engine {
     pub(crate) db: crate::persistence::Persistence,
     pub(crate) data_dir: Option<std::path::PathBuf>,
     pub(crate) profiles: DashMap<ClientProfileId, Arc<ClientProfileRecord>>,
-    pub(crate) active_profile: RwLock<Option<ClientProfileId>>,
     /// Held while a client file is read, changed and saved.
     pub(crate) client_edits: tokio::sync::Mutex<()>,
     pub(crate) torrents: DashMap<TorrentId, TorrentEntry>,
@@ -71,14 +70,6 @@ pub(crate) struct SeedingState {
 }
 
 impl Engine {
-    /// Drop all cached `peer_id` / `key` material; call when switching the active profile.
-    pub(crate) fn clear_announce_identity_caches(&self) {
-        self.identities.clear();
-        for e in self.torrents.iter() {
-            e.with_state(|s| s.tracker_key = None);
-        }
-    }
-
     pub(crate) fn announce_peer_id(
         &self,
         client: &ClientProfileSpec,
@@ -132,6 +123,8 @@ impl Engine {
             id,
             info_hash: e.info_hash.as_ref().map(|s| s.to_string()),
             preset_id: e.preset_id(),
+            client: snap.client.map(|c| c.id.clone()),
+            own_client: snap.own_client,
             name: e.name.to_string(),
             size: Some(e.size),
             downloaded: Some(e.downloaded()),

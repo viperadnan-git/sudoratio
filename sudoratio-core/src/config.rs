@@ -5,6 +5,8 @@ use std::time::Duration;
 /// reqwest has no request timeout of its own, and a few silent trackers would block all announces.
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 60;
 const DEFAULT_MAX_REDIRECTS: usize = 10;
+/// Built in, so it is always there to fall back to.
+pub(crate) const DEFAULT_CLIENT: &str = "deluge@2.2.0";
 
 #[derive(Debug, Clone, Default)]
 pub struct HttpTrackerConfig {
@@ -56,6 +58,8 @@ impl HttpTrackerConfig {
 /// lives per-preset in [`crate::preset::PresetPolicy`].
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
+    /// `client@version` for torrents that neither have a client nor get one from their preset.
+    pub default_client: String,
     pub announce_port: Option<u16>,
     pub bandwidth_tick_ms: u64,
     pub http_tracker: HttpTrackerConfig,
@@ -69,6 +73,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
+            default_client: DEFAULT_CLIENT.into(),
             announce_port: None,
             bandwidth_tick_ms: 5000,
             http_tracker: HttpTrackerConfig::default(),

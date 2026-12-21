@@ -47,7 +47,7 @@ pub enum KeyRandom {
     Alphanumeric8,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClientProfileSpec {
     /// `client@version`.
     pub id: String,
@@ -66,7 +66,20 @@ pub struct ClientProfileSpec {
     pub scrape: bool,
 }
 
-#[derive(Debug, Clone)]
+impl ClientProfileSpec {
+    /// Whether trackers and peers cannot tell the two apart.
+    pub(crate) fn looks_like(&self, other: &Self) -> bool {
+        let named = Self {
+            id: other.id.clone(),
+            name: other.name.clone(),
+            version: other.version.clone(),
+            ..self.clone()
+        };
+        named == *other
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PeerIdSpec {
     /// 1 to 19 bytes.
     pub prefix: Vec<u8>,
@@ -74,7 +87,7 @@ pub struct PeerIdSpec {
     pub renew: Renew,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct KeySpec {
     pub random: KeyRandom,
     /// `None` keeps the case that `random` gives.
@@ -84,7 +97,7 @@ pub struct KeySpec {
     pub keep_on_restart: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UrlEncoding {
     /// Sent as they are, besides letters and digits.
     pub unreserved: String,

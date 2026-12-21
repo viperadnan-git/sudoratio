@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS torrent (
     queue_position INTEGER NOT NULL,
     added_at INTEGER NOT NULL,
     preset_id TEXT NOT NULL DEFAULT 'default',
-    tracker_key TEXT
+    tracker_key TEXT,
+    own_client TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS announce (
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS announce (
 /// A failing tracker used to stop its torrents; now they keep retrying.
 const UPGRADE_FROM_1: &str = r#"
 ALTER TABLE torrent ADD COLUMN tracker_key TEXT;
+ALTER TABLE torrent ADD COLUMN own_client TEXT;
 ALTER TABLE torrent DROP COLUMN download_speed;
 ALTER TABLE torrent DROP COLUMN upload_speed;
 ALTER TABLE torrent DROP COLUMN announce_interval;
@@ -309,7 +311,7 @@ impl Persistence {
                trackers, min_announce_interval,
                tier_index, intra_index, announce_count, last_announce_interval_seconds,
                last_successful_announce_unix_ms, consecutive_fails, reason, queue_position,
-               preset_id, tracker_key
+               preset_id, tracker_key, own_client
                FROM torrent ORDER BY queue_position ASC, added_at ASC"#,
         )?;
         let mut rows = stmt.query([])?;
@@ -333,6 +335,8 @@ impl Persistence {
                 id,
                 info_hash: Some(info_hash),
                 preset_id,
+                own_client: row.get(21)?,
+                client: None,
                 name: row.get(1)?,
                 size: Some(row.get::<_, i64>(2)? as u64),
                 downloaded: None,
@@ -394,10 +398,11 @@ fn upsert_one(tx: &rusqlite::Transaction<'_>, info_hash: &str, t: &Torrent) -> R
             info_hash, name, size, left_bytes, uploaded, seeders, leechers, state,
             download_before_seed, trackers, min_announce_interval, tier_index, intra_index,
             announce_count, last_announce_interval_seconds, last_successful_announce_unix_ms,
-            consecutive_fails, reason, queue_position, added_at, preset_id, tracker_key
+            consecutive_fails, reason, queue_position, added_at, preset_id, tracker_key,
+            own_client
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22
+            ?19, ?20, ?21, ?22, ?23
         ) ON CONFLICT(info_hash) DO UPDATE SET
             name=excluded.name, size=excluded.size, left_bytes=excluded.left_bytes,
             uploaded=excluded.uploaded, seeders=excluded.seeders, leechers=excluded.leechers,
@@ -409,7 +414,7 @@ fn upsert_one(tx: &rusqlite::Transaction<'_>, info_hash: &str, t: &Torrent) -> R
             last_successful_announce_unix_ms=excluded.last_successful_announce_unix_ms,
             consecutive_fails=excluded.consecutive_fails, reason=excluded.reason,
             queue_position=excluded.queue_position, preset_id=excluded.preset_id,
-            tracker_key=excluded.tracker_key"#,
+            tracker_key=excluded.tracker_key, own_client=excluded.own_client"#,
         params![
             info_hash,
             t.name,
@@ -433,6 +438,7 @@ fn upsert_one(tx: &rusqlite::Transaction<'_>, info_hash: &str, t: &Torrent) -> R
             added_at,
             t.preset_id,
             t.runtime.tracker_key,
+            t.own_client,
         ],
     )?;
     Ok(())
@@ -569,6 +575,7 @@ mod tests {
             assert_eq!(r.last_successful_announce_unix_ms, 123);
             assert_eq!(r.consecutive_fails, 6);
             assert_eq!(r.tracker_key, None);
+            assert_eq!(t.own_client, None);
         }
         // The same columns as a new database, in any order.
         let columns = |conn: &Connection| {
@@ -590,7 +597,7 @@ mod tests {
             .unwrap()
             .execute_batch(&format!(
                 "INSERT INTO torrent VALUES ('{hash}', 't', 1, 0, 0, NULL, NULL, 'seeding', 0,
-                 '{{}}', NULL, 0, 0, 0, 1, 0, 0, NULL, 0, 0, 'default', NULL)"
+                 '{{}}', NULL, 0, 0, 0, 1, 0, 0, NULL, 0, 0, 'default', NULL, NULL)"
             ))
             .unwrap();
         let params = AnnounceRequestParams {

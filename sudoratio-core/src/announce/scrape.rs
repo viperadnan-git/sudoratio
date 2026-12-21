@@ -14,8 +14,9 @@ use super::unix_millis_now;
 use crate::error::SudoratioError;
 use crate::preset::PresetPolicy;
 use crate::profile::codec::url_encode;
+use crate::profile::ClientProfileSpec;
 use crate::state::Engine;
-use crate::torrent::{ClientProfileId, TorrentId};
+use crate::torrent::TorrentId;
 
 /// Due scrapes are sent on multiples of this, so that several torrents can share a request.
 pub(crate) const TICK: Duration = Duration::from_secs(10);
@@ -133,45 +134,37 @@ impl Engine {
     /// Send every scrape that is due, without waiting for the answers.
     pub(crate) fn send_due_scrapes(self: &Arc<Self>) {
         let now = unix_secs_now();
-        let mut due = Vec::new();
+        let mut groups: HashMap<_, (_, _, Vec<TorrentId>)> = HashMap::new();
         for e in self.torrents.iter() {
-            {
+            let client = {
                 let mut s = e.state.lock();
                 if !s.state.is_active() || !s.scrape.take_due(now) {
                     continue;
                 }
-            }
-            if let Some(url) = e.current_tracker().as_deref().and_then(scrape_url) {
-                due.push((*e.key(), url, e.policy_snapshot()));
+                s.client.clone()
+            };
+            let url = e.current_tracker().as_deref().and_then(scrape_url);
+            let (Some(url), Some(client)) = (url, client) else {
+                continue;
+            };
+            let policy = e.policy_snapshot();
+            let group = (url, Arc::as_ptr(&client), policy.proxy.clone());
+            let (_, _, ids) = groups.entry(group).or_insert((client, policy, Vec::new()));
+            ids.push(*e.key());
+        }
+        for ((url, _, _), (client, policy, ids)) in groups {
+            for ids in ids.chunks(MAX_HASHES) {
+                let (engine, url, ids) = (self.clone(), url.clone(), ids.to_vec());
+                let (client, policy) = (client.clone(), policy.clone());
+                tokio::spawn(async move { engine.scrape(&url, &client, &policy, &ids).await });
             }
         }
-        if due.is_empty() {
-            return;
-        }
-        let engine = self.clone();
-        tokio::spawn(async move {
-            let mut groups: HashMap<_, (_, Vec<TorrentId>)> = HashMap::new();
-            for (tid, url, policy) in due {
-                if let Some(profile) = engine.resolve_profile_for_torrent(tid).await {
-                    let group = (url, profile, policy.proxy.clone());
-                    let (_, ids) = groups.entry(group).or_insert((policy, Vec::new()));
-                    ids.push(tid);
-                }
-            }
-            for ((url, profile, _), (policy, ids)) in groups {
-                for ids in ids.chunks(MAX_HASHES) {
-                    let (engine, url) = (engine.clone(), url.clone());
-                    let (profile, policy, ids) = (profile.clone(), policy.clone(), ids.to_vec());
-                    tokio::spawn(async move { engine.scrape(&url, &profile, &policy, &ids).await });
-                }
-            }
-        });
     }
 
     async fn scrape(
         &self,
         url: &str,
-        profile: &ClientProfileId,
+        client: &ClientProfileSpec,
         policy: &PresetPolicy,
         ids: &[TorrentId],
     ) {
@@ -179,12 +172,7 @@ impl Engine {
             Some(sem) => sem.acquire().await.ok(),
             None => None,
         };
-        let result = match self.fetch_scrape(url, profile, policy, ids).await {
-            Ok(Some(response)) => Ok(response),
-            // The client changed to one that doesn't scrape.
-            Ok(None) => return,
-            Err(e) => Err(e),
-        };
+        let result = self.fetch_scrape(url, client, policy, ids).await;
         if let Err(error) = &result {
             tracing::debug!(%error, torrents = ids.len(), "scrape failed");
         }
@@ -212,22 +200,16 @@ impl Engine {
     async fn fetch_scrape(
         &self,
         url: &str,
-        profile: &ClientProfileId,
+        client: &ClientProfileSpec,
         policy: &PresetPolicy,
         ids: &[TorrentId],
-    ) -> Result<Option<ScrapeResponse>, SudoratioError> {
-        let Some(spec) = self.profiles.get(profile).map(|p| p.spec.clone()) else {
-            return Ok(None);
-        };
-        if !spec.scrape {
-            return Ok(None);
-        }
+    ) -> Result<ScrapeResponse, SudoratioError> {
         let hashes: Vec<String> = ids
             .iter()
-            .map(|id| format!("info_hash={}", url_encode(&id.0, &spec.url_encoding)))
+            .map(|id| format!("info_hash={}", url_encode(&id.0, &client.url_encoding)))
             .collect();
         let url = join_announce_url(url, &hashes.join("&"));
-        let headers = build_request_headers(&spec);
+        let headers = build_request_headers(client);
         let redirects = self.config.load().http_tracker.redirect_limit();
         let resp =
             send_announce_get(&*self.route(policy)?, &url, &headers, TIMEOUT, redirects).await?;
@@ -236,7 +218,7 @@ impl Engine {
             return Err(SudoratioError::AnnounceHttp(format!("HTTP {status}")));
         }
         let body = resp.bytes().await.map_err(|e| request_error(&e))?;
-        parse_scrape(&body).map(Some)
+        parse_scrape(&body)
     }
 }
 

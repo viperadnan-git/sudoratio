@@ -160,16 +160,17 @@ impl Engine {
         self.announce_inflight.fetch_add(1, Ordering::Relaxed);
         let _inflight = AnnounceInflight(&self.announce_inflight);
 
-        let pid = self
-            .resolve_profile_for_torrent(torrent_id)
-            .await
-            .ok_or(SudoratioError::NoActiveClientProfile)?;
-        let spec = self
-            .profiles
-            .get(&pid)
-            .ok_or_else(|| SudoratioError::UnknownClientProfile(pid.clone()))?
-            .spec
-            .clone();
+        let spec = {
+            let e = self.torrents.get(&torrent_id);
+            let e = e.ok_or(SudoratioError::TorrentNotFound)?;
+            let s = e.state.lock();
+            // Its `stopped` went out while this one waited for a permit.
+            if event != AnnounceEvent::Stopped && !s.announced {
+                return Err(SudoratioError::TorrentNotActive);
+            }
+            s.client.clone()
+        };
+        let spec = spec.ok_or(SudoratioError::NoActiveClientProfile)?;
         let client = spec.as_ref();
 
         let (

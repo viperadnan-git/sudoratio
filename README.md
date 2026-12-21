@@ -26,7 +26,7 @@ It is built for studying the tracker protocol and for testing how a tracker hand
 - **Single binary.** Rust server with the web UI embedded.
 - **Bandwidth simulation.** Configurable per-torrent speed ranges that respond to swarm state.
 - **Client profiles.** Declarative TOML, extensible at runtime.
-- **Presets.** Group torrents under separate client and bandwidth policies.
+- **Presets.** Group torrents under separate client and bandwidth policies. A torrent can also have its own client.
 - **Announce history.** Inspect recent tracker requests and responses per torrent.
 - **Embeddable core.** The engine is a standalone crate with no HTTP server or UI.
 

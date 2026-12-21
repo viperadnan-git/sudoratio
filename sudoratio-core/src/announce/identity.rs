@@ -10,6 +10,7 @@ pub(crate) struct AnnounceIdentities {
 }
 
 impl AnnounceIdentities {
+    #[cfg(test)]
     pub(crate) fn clear(&self) {
         self.peer_id.clear();
         self.key.clear();

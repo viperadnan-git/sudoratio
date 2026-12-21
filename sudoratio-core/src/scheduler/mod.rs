@@ -225,18 +225,24 @@ async fn handle_announce_error(inner: &Engine, tid: TorrentId, retry_event: Anno
 
 async fn handle_queued_announce(inner: Arc<Engine>, tid: TorrentId, ev: AnnounceEvent) {
     // Stopped while waiting for a permit.
-    if !inner.torrents.get(&tid).is_some_and(|e| e.begin_announce()) {
+    let Some(session) = inner.torrents.get(&tid).and_then(|e| e.begin_announce()) else {
         return;
-    }
+    };
     let res = inner
         .exec_tracker_announce(tid, ev, &AnnounceQueryOverrides::default())
         .await;
-    if ev == AnnounceEvent::Started && res.is_ok() {
+    let in_session = || {
+        let e = inner.torrents.get(&tid);
+        e.is_some_and(|e| e.in_session(session))
+    };
+    if ev == AnnounceEvent::Started && res.is_ok() && in_session() {
         inner.register_bandwidth_for_torrent(tid);
     }
-    // Stopped while this was in flight.
-    if !is_active(&inner, tid) {
-        inner.bandwidth.unregister_torrent(tid);
+    // Stopped while this was in flight, and maybe started again since.
+    if !in_session() {
+        if !is_active(&inner, tid) {
+            inner.bandwidth.unregister_torrent(tid);
+        }
         return;
     }
     match res {

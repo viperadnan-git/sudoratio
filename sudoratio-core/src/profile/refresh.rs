@@ -14,6 +14,7 @@ impl<V> Default for IdCache<V> {
 }
 
 impl<V: Clone> IdCache<V> {
+    #[cfg(test)]
     pub(crate) fn clear(&self) {
         self.0.clear();
     }

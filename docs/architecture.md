@@ -42,7 +42,9 @@ One loop, `scheduler::run_loop`, drives the engine. It sends announces as they f
 
 Every torrent belongs to a preset, which holds its speed limits, slot count, stop rules and optional client profile. The preset and its torrents share one `ArcSwap` policy, so edits apply live.
 
-Moving a torrent between presets that resolve to different clients is rejected, because a real client never changes its peer ID mid-session. A preset pinned to a missing profile keeps its pin and uses the default until the profile is back; `Engine::usable_pin` resolves this.
+A torrent uses its own client, else its preset's, else the default one from the engine settings. A choice whose profile is missing is kept, and the next one stands in until the profile is back; `Engine::chosen_client` resolves this.
+
+Each torrent holds the resolved client of its session, and only `Engine::adopt_client` replaces it, never while the tracker is owed a `stopped`. After any change that can give torrents another client, call `Engine::switch_clients`: it [stops and restarts](protocol.md#announce-timing) the active ones that need it.
 
 ### Client profiles
 

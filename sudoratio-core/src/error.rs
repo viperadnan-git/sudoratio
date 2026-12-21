@@ -53,8 +53,6 @@ pub enum SudoratioError {
     TrackerBencode(String),
     #[error("{0}")]
     PlaceholderBuild(String),
-    #[error("That preset uses a different client. To switch, delete the torrent and add it again under that preset")]
-    PresetClientMismatch,
 }
 
 impl SudoratioError {
@@ -82,7 +80,6 @@ impl SudoratioError {
             Self::TrackerFailure(_) => "tracker_failure",
             Self::TrackerBencode(_) => "tracker_bencode",
             Self::PlaceholderBuild(_) => "placeholder_build",
-            Self::PresetClientMismatch => "preset_client_mismatch",
         }
     }
 

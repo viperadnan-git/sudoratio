@@ -97,7 +97,14 @@ export function useUpdateConfig() {
   return useMutation({
     mutationFn: (patch: ConfigUpdate) =>
       api<ConfigBody>("/api/v1/config", { method: "PATCH", body: patch }),
-    onSuccess: (data) => qc.setQueryData(qk.config, data),
+    onSuccess: (data, patch) => {
+      qc.setQueryData(qk.config, data);
+      if (patch.default_client) {
+        qc.invalidateQueries({ queryKey: qk.profiles });
+        invalidatePresets(qc);
+        invalidateTorrents(qc);
+      }
+    },
   });
 }
 
@@ -265,7 +272,7 @@ export function useAddTorrent() {
 }
 
 export type TorrentAction =
-  "pause" | "resume" | "delete" | "announce" | "preset";
+  "pause" | "resume" | "delete" | "announce" | "preset" | "client";
 
 export function useTorrentAction() {
   const qc = useQueryClient();
@@ -283,7 +290,10 @@ export function useTorrentAction() {
         method: "POST",
         body: { info_hashes: infoHashes, ...params },
       }),
-    onSuccess: () => invalidateTorrents(qc),
+    onSuccess: () => {
+      invalidatePresets(qc);
+      invalidateTorrents(qc);
+    },
   });
 }
 
@@ -409,8 +419,10 @@ export function useChangeClient() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.profiles });
       qc.invalidateQueries({ queryKey: ["clients"] });
-      // Presets follow a renamed version and drop a deleted one.
+      // Whatever uses a version follows a new number and drops a deleted one.
+      qc.invalidateQueries({ queryKey: qk.config });
       invalidatePresets(qc);
+      invalidateTorrents(qc);
     },
   });
 }
@@ -422,17 +434,6 @@ export const fetchClientVersion = (client: string, version: string) =>
       starter: string;
     }
   >(versionPath(client, version));
-
-export function useActivateVariant() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) =>
-      api(`/api/v1/clients/variants/${encodeURIComponent(id)}/activate`, {
-        method: "POST",
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.profiles }),
-  });
-}
 
 export interface ClientSource {
   client: string;

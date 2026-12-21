@@ -10,6 +10,7 @@ const DONE: Record<TorrentAction, string> = {
   delete: "Deleted",
   announce: "Announce sent",
   preset: "Preset changed",
+  client: "Client changed",
 };
 
 /** Run an action on torrents and say how it went. One torrent is a list of one. */

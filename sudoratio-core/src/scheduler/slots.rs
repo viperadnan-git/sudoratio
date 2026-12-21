@@ -53,7 +53,8 @@ fn next_queued_in_preset(inner: &Engine, preset_id: &str) -> Vec<TorrentId> {
             continue;
         }
         let s = r.state.lock();
-        if s.state.is_active() {
+        // One that is about to start again, as with another client, keeps its slot.
+        if s.state.is_active() || (s.state == TorrentState::Queued && s.leaving) {
             active += 1;
         } else if s.is_ready() {
             ready.push((s.queue_position, *r.key()));
@@ -74,12 +75,14 @@ fn promote_to_active(inner: &Engine, tid: TorrentId, delay: Duration) {
             TransferPhase::Downloading => TorrentState::Downloading,
             TransferPhase::Seeding => TorrentState::Seeding,
         };
+        inner.adopt_client(&e);
         let totals = (e.uploaded(), e.downloaded());
         e.with_state(|s| {
             // It may have left the queue since it was picked.
             let ready = s.is_ready();
             if ready {
                 s.session_start = totals;
+                s.session = s.session.wrapping_add(1);
                 s.state = active_state;
             }
             ready
@@ -98,7 +101,7 @@ pub(crate) async fn try_fill_slots(inner: &Engine) {
     fill_slots(inner, 0).await;
 }
 
-/// Random per-torrent Started delay in `[0, max_secs)`; avoids a restart-time announce burst.
+/// Random per-torrent Started delay in `[0, max_secs)`; avoids an announce burst.
 pub(crate) async fn try_fill_slots_with_jitter(inner: &Engine, max_secs: u64) {
     fill_slots(inner, max_secs).await;
 }
@@ -198,6 +201,7 @@ pub(crate) async fn announce_stopped(inner: &Engine, tid: TorrentId) {
     }
     if let Some(e) = inner.torrents.get(&tid) {
         e.state.lock().leaving = false;
+        inner.adopt_client(&e);
     }
 }
 
@@ -213,7 +217,7 @@ pub(crate) async fn announce_all_stopped(inner: &Arc<Engine>, ids: Vec<TorrentId
 
 /// Move a torrent to a different preset, queueing it there if no slot is free. Returns whether
 /// the caller owes the tracker an [`announce_stopped`]; the caller also refills slots.
-pub(crate) async fn move_torrent_to_preset(
+pub(crate) fn move_torrent_to_preset(
     inner: &Engine,
     tid: TorrentId,
     new_preset_id: &str,
@@ -227,24 +231,15 @@ pub(crate) async fn move_torrent_to_preset(
         return Ok(false);
     }
 
-    // Cross-client moves are rejected: a fresh peer_id mid-session would
-    // announce non-zero counters, which a real client never does.
-    let old_profile = inner.resolve_profile_for_torrent(tid).await;
-    let new_profile = inner
-        .effective_profile(&new_preset.policy.load_full())
-        .await;
-    if old_profile != new_profile {
-        return Err(SudoratioError::PresetClientMismatch);
-    }
-
     let evict = super::is_active(inner, tid)
         && count_active_in_preset(inner, new_preset_id) >= cap_for_preset(inner, new_preset_id);
-    inner
-        .torrents
-        .get(&tid)
-        .ok_or(SudoratioError::TorrentNotFound)?
-        .set_preset(new_preset_id.to_string(), new_preset.policy.clone());
-    let stopped = evict && leave_swarm(inner, tid, TorrentState::Queued);
+    let new_client = {
+        let e = inner.torrents.get(&tid);
+        let e = e.ok_or(SudoratioError::TorrentNotFound)?;
+        e.set_preset(new_preset_id.to_string(), new_preset.policy.clone());
+        inner.adopt_client(&e)
+    };
+    let stopped = (evict || new_client) && leave_swarm(inner, tid, TorrentState::Queued);
     inner.bandwidth.sync_torrent_to_policy(tid, &inner.torrents);
     Ok(stopped)
 }
@@ -309,6 +304,7 @@ pub(crate) mod tests {
                     max_active_torrents: Some(3),
                     ..Default::default()
                 },
+                false,
             )
             .await
             .unwrap();
@@ -411,7 +407,7 @@ pub(crate) mod tests {
 
         // It can take a slot again at once: no `stopped` is pending.
         super::try_fill_slots(&engine).await;
-        assert!(engine.torrents.get(&id).unwrap().begin_announce());
+        assert!(engine.torrents.get(&id).unwrap().begin_announce().is_some());
         assert!(leave());
         assert!(!leave());
 

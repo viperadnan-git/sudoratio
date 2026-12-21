@@ -85,7 +85,7 @@ Parameter order, percent-encoding and any fixed parameters also come from the pr
 | `started` | The torrent gets an active slot |
 | *(none)* | The announce interval has passed |
 | `completed` | A simulated download finishes |
-| `stopped` | The torrent is paused, removed or stopped by a rule, or the server shuts down. Not sent if it has not announced since it got its slot |
+| `stopped` | The torrent is paused, removed, stopped by a rule or given another client, or the server shuts down. Not sent if it has not announced since it got its slot |
 
 The next announce is scheduled after each successful one:
 
@@ -98,6 +98,8 @@ delay = max(interval, min interval) + random(0 … max_announce_jitter) seconds
 **After a restart**, `started` announces are spread out at random so they are not all sent at once.
 
 **Every `started` begins a new session**: the reported `uploaded` and `downloaded` start again from zero, as in real clients. The totals in the UI, the ratio and the stop rules keep counting across sessions.
+
+**A client never changes within a session.** When an active torrent gets another one, because you changed it for the torrent, its preset or the default, moved the torrent, or edited or deleted that client version, it sends `stopped` as the old client and then `started` as the new one, with a new peer ID and key. It keeps its slot meanwhile. When several torrents switch at once, their `started` announces are spread over up to 30 seconds.
 
 ## Scrape
 

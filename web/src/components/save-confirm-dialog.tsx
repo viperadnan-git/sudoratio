@@ -23,6 +23,7 @@ export function SaveConfirmDialog({
   confirmLabel,
   pendingLabel = "Saving…",
   onConfirm,
+  children,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -33,8 +34,11 @@ export function SaveConfirmDialog({
   confirmLabel: string;
   pendingLabel?: string;
   onConfirm: () => void | Promise<void>;
+  /** Follows the list of changes. */
+  children?: React.ReactNode;
 }) {
   const shown = useLast(open ? items : null) ?? [];
+  const extra = useLast(open ? (children ?? false) : null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange} dismissible={!pending}>
       <DialogContent className="sm:max-w-lg">
@@ -50,6 +54,7 @@ export function SaveConfirmDialog({
         ) : (
           <DiffList items={shown} />
         )}
+        {extra}
 
         <DialogFooter>
           <Button

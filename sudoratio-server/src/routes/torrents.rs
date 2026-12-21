@@ -173,6 +173,23 @@ pub async fn assign_preset(
 }
 
 #[derive(Deserialize)]
+pub struct SetClientBody {
+    pub info_hashes: Targets,
+    /// `null` follows the preset. Leaving it out is an error.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub client: Option<String>,
+}
+
+pub async fn set_client(
+    State(s): State<Arc<AppState>>,
+    Json(body): Json<SetClientBody>,
+) -> Result<Json<ActionResult>, ApiErrorResponse> {
+    let ids = body.info_hashes.ids();
+    let failed = s.core.set_torrents_client(&ids, body.client).await;
+    failed.map(action_result).map_err(api_error)
+}
+
+#[derive(Deserialize)]
 pub struct AnnouncesQuery {
     pub limit: Option<usize>,
     pub before: Option<i64>,

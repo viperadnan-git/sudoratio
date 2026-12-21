@@ -41,7 +41,7 @@ Put reference material in those files and link to it. Keep only commands and rul
 - Keep `sudoratio-core` usable without the server.
 - Call `persist_dirty` after an engine mutation; otherwise it is saved up to a minute later.
 - Change torrent state only through `scheduler/slots.rs`.
-- Read preset profile pins through `Engine::usable_pin`.
+- Read preset profile pins through `Engine::usable_pin`. Announce with the client in the torrent's state, and call `Engine::switch_clients` after a change that can give torrents another one.
 - A SQLite schema change needs its own upgrade step. New `PresetPolicy` fields need `#[serde(default)]`.
 - To support a new client version, add a `[version."…"]` table that inherits from the closest one.
 - Never remove a bundled version, and don't change its behaviour except to correct it. Users' versions can inherit from it.

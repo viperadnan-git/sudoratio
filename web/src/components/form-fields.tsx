@@ -6,6 +6,7 @@
 
 import { Check } from "lucide-react";
 
+import { ClientSelect } from "@/components/client-select";
 import { CardDescription, CardTitle } from "@/components/ui/card";
 import {
   Field,
@@ -22,7 +23,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
-import { clientLabel, groupByClient } from "@/lib/clients";
+import { clientLabel } from "@/lib/clients";
 import { useFieldContext } from "@/lib/form-contexts";
 import { isHexColor, PRESET_SWATCHES } from "@/lib/preset-colors";
 import {
@@ -306,70 +307,37 @@ function NativeColorTile({
 
 /* ───────────────────────── Client profile picker ──────────────────── */
 
-export function ClientProfileField() {
+export function ClientProfileField({
+  label = "Client",
+  hint = "What trackers see: the peer ID, key and headers.",
+  required,
+}: {
+  label?: string;
+  hint?: string;
+  /** Leaves out the choice of the default client. */
+  required?: boolean;
+}) {
   const field = useFieldContext<string | null>();
-  const value = field.state.value;
   const { data: profiles } = useProfiles();
-  const list = profiles ?? [];
-
-  const clients = groupByClient(list);
-
-  const selected = value ? list.find((p) => p.id === value) : null;
-  const selectedClient = selected?.client ?? "";
-  const variantsOf = (client: string) =>
-    clients.find((c) => c.client === client)?.variants ?? [];
-
-  const defaultActive = list.find((p) => p.active);
-  const defaultLabel = defaultActive
-    ? `Active client (${clientLabel(defaultActive)})`
-    : "Active client";
-
-  const onClientChange = (client: string) => {
-    if (!client) {
-      field.handleChange(null);
-      return;
-    }
-    const first = variantsOf(client)[0];
-    if (first) field.handleChange(first.id);
-  };
-
+  const fallback = profiles?.find((p) => p.default);
   return (
     <div className="flex flex-col gap-3 px-4 py-5 md:flex-row md:px-5 md:items-center md:justify-between">
       <div className="min-w-0 flex-1">
-        <CardTitle>Client</CardTitle>
-        <CardDescription className="mt-1">
-          What trackers see: the peer ID, key and headers.
-        </CardDescription>
+        <CardTitle>{label}</CardTitle>
+        <CardDescription className="mt-1">{hint}</CardDescription>
       </div>
-      <div className="flex min-w-0 gap-2">
-        <NativeSelect
-          value={value === null ? "" : selectedClient}
-          onChange={(e) => onClientChange(e.currentTarget.value)}
-          className="flex-1 md:w-72 md:flex-none"
-          aria-label="Client"
-        >
-          <option value="">{defaultLabel}</option>
-          {clients.map(({ client, name }) => (
-            <option key={client} value={client}>
-              {name}
-            </option>
-          ))}
-        </NativeSelect>
-        {selectedClient && (
-          <NativeSelect
-            value={value ?? ""}
-            onChange={(e) => field.handleChange(e.currentTarget.value)}
-            className="w-28"
-            aria-label="Version"
-          >
-            {variantsOf(selectedClient).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.version}
-              </option>
-            ))}
-          </NativeSelect>
-        )}
-      </div>
+      <ClientSelect
+        value={field.state.value}
+        onChange={field.handleChange}
+        emptyLabel={
+          required
+            ? undefined
+            : fallback
+              ? `Default client (${clientLabel(fallback)})`
+              : "Default client"
+        }
+        className="md:w-104"
+      />
     </div>
   );
 }

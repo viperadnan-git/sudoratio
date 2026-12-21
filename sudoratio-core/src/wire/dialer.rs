@@ -64,8 +64,7 @@ pub fn spawn_dials(engine: Arc<Engine>, info_hash: [u8; 20], peers: Vec<SocketAd
 /// Tries an encrypted handshake first, as libtorrent does, then a plaintext one.
 async fn dial_one(engine: &Arc<Engine>, addr: SocketAddr, info_hash: [u8; 20]) -> io::Result<()> {
     let our_peer_id = engine
-        .resolve_inbound_peer_id(&info_hash)
-        .await
+        .handshake_peer_id(&info_hash)
         .ok_or_else(|| io::Error::other("no active profile"))?;
     let ours = Handshake::new(info_hash, our_peer_id);
 
@@ -149,6 +148,8 @@ mod tests {
     #[tokio::test]
     async fn dial_falls_back_to_plaintext() {
         let engine = Engine::new(Default::default(), None).await.unwrap();
+        let torrent = crate::scheduler::slots::tests::meta("a", HASH[0]);
+        engine.add_torrent_metainfo(torrent).await.unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let peer = async {

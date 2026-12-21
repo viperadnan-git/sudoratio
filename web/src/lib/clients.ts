@@ -6,14 +6,53 @@ type Profiles = ClientProfileSummary[] | undefined;
 export const pinnedClient = (preset: Preset | undefined, profiles: Profiles) =>
   profiles?.find((p) => p.id === preset?.policy.client_profile_id);
 
-/** The client a preset announces as: its own, else the active one, as on the server. */
+/** The client a preset announces as: its own, else the default one, as on the server. */
 export const effectiveClient = (
   preset: Preset | undefined,
   profiles: Profiles,
-) => pinnedClient(preset, profiles) ?? profiles?.find((p) => p.active);
+) => pinnedClient(preset, profiles) ?? profiles?.find((p) => p.default);
 
 export const clientLabel = (p: ClientProfileSummary) =>
   `${p.name} ${p.version}`;
+
+/** The name of `client@version`, or the ID itself if that client is gone. */
+export function labelOf(id: string, profiles: Profiles) {
+  const p = profiles?.find((p) => p.id === id);
+  return p ? clientLabel(p) : id;
+}
+
+/** A new client for a preset or for the default, and the torrents that would follow it. */
+export interface ClientSwitch {
+  from: ClientProfileSummary;
+  to: ClientProfileSummary;
+  torrents: number;
+  active: number;
+}
+
+/** Null if no torrent would get another client. */
+export function clientSwitch(
+  from: ClientProfileSummary | undefined,
+  to: ClientProfileSummary | undefined,
+  presets: Preset[],
+): ClientSwitch | null {
+  const sum = (key: "follower_count" | "active_follower_count") =>
+    presets.reduce((n, p) => n + p.rollup[key], 0);
+  const torrents = sum("follower_count");
+  if (!from || !to || from.id === to.id || !torrents) return null;
+  return { from, to, torrents, active: sum("active_follower_count") };
+}
+
+/** A new default client. Presets with a client of their own don't follow it. */
+export const defaultClientSwitch = (
+  to: ClientProfileSummary | undefined,
+  presets: Preset[] | undefined,
+  profiles: Profiles,
+) =>
+  clientSwitch(
+    profiles?.find((p) => p.default),
+    to,
+    (presets ?? []).filter((p) => !pinnedClient(p, profiles)),
+  );
 
 export interface Client {
   client: string;

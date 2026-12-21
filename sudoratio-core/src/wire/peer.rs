@@ -41,7 +41,7 @@ pub async fn handle_connection(stream: TcpStream, engine: Arc<Engine>) -> io::Re
         return Ok(());
     }
 
-    let Some(our_peer_id) = engine.resolve_inbound_peer_id(&peer_hs.info_hash).await else {
+    let Some(our_peer_id) = engine.handshake_peer_id(&peer_hs.info_hash) else {
         return Ok(());
     };
     let our_hs = Handshake::new(peer_hs.info_hash, our_peer_id);

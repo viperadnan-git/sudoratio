@@ -57,6 +57,10 @@ export interface Torrent {
   id: string;
   info_hash?: string | null;
   preset_id: string;
+  /** The client it announces as, `client@version`. */
+  client?: string | null;
+  /** The client chosen for this torrent. Without one it follows its preset. */
+  own_client?: string | null;
   name: string;
   size?: number | null;
   downloaded?: number | null;
@@ -97,7 +101,8 @@ export interface ClientProfileSummary {
   id: string;
   client: string;
   version: string;
-  active: boolean;
+  /** Used by torrents that neither have a client nor get one from their preset. */
+  default: boolean;
   name: string;
   editable: boolean;
 }
@@ -144,6 +149,9 @@ export interface PresetRollup {
   torrent_count: number;
   active_count: number;
   queued_count: number;
+  /** Torrents without a client of their own, and how many of them are active. */
+  follower_count: number;
+  active_follower_count: number;
   upload_speed_bps: number;
   download_speed_bps: number;
 }

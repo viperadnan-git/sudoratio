@@ -45,10 +45,6 @@ fn api_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route("/clients/{client}/source", get(routes::profiles::source))
         .route(
-            "/clients/variants/{id}/activate",
-            post(routes::profiles::activate),
-        )
-        .route(
             "/torrents",
             get(routes::torrents::list).post(routes::torrents::add),
         )
@@ -57,6 +53,7 @@ fn api_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/torrents/delete", post(routes::torrents::delete))
         .route("/torrents/announce", post(routes::torrents::announce))
         .route("/torrents/preset", post(routes::torrents::assign_preset))
+        .route("/torrents/client", post(routes::torrents::set_client))
         .route(
             "/torrents/{info_hash}",
             get(routes::torrents::get).patch(routes::torrents::patch),

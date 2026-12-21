@@ -138,16 +138,6 @@ fn client_error(e: anyhow::Error) -> ApiErrorResponse {
     )
 }
 
-pub async fn activate(
-    State(s): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
-    let pid = ClientProfileId::from(id.as_str());
-    s.core.set_active_profile(pid).await.map_err(api_error)?;
-    tracing::info!(profile_id = %id, "activate ok");
-    Ok(Json(serde_json::json!({ "ok": true })))
-}
-
 #[derive(serde::Serialize)]
 pub struct ClientSourceResponse {
     pub client: String,
