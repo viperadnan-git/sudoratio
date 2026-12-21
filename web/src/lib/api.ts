@@ -13,6 +13,33 @@ export class ApiError extends Error {
   }
 }
 
+const STATUS_MESSAGES: Record<number, string> = {
+  403: "The server refused the request",
+  404: "The server does not have this",
+  413: "This is too large for the server, or a proxy in front of it",
+  429: "Too many requests. Try again in a moment",
+  500: "The server had an internal error",
+  502: "The server is not responding",
+  503: "The server is unavailable. Try again in a moment",
+  504: "The server took too long to respond",
+};
+
+/** Falls back to plain text (axum's own rejections), then the status. Proxies answer in HTML. */
+export function responseMessage(
+  status: number,
+  contentType: string | null,
+  body: unknown,
+): string {
+  const message = (body as { message?: unknown } | null)?.message;
+  if (typeof message === "string" && message) return message;
+  if (typeof body === "string" && contentType?.startsWith("text/plain")) {
+    const text = body.trim();
+    if (text) return text;
+  }
+  const known = STATUS_MESSAGES[status] ?? "The server rejected the request";
+  return `${known} (HTTP ${status})`;
+}
+
 export interface ApiOptions {
   method?: string;
   body?: unknown;
@@ -51,6 +78,12 @@ export async function api<T = unknown>(
     headers,
     body,
     signal: opts.signal,
+  }).catch((e: unknown) => {
+    // Browsers only say "Failed to fetch". Aborts are not TypeErrors.
+    if (e instanceof TypeError) {
+      throw new Error("Could not reach the server", { cause: e });
+    }
+    throw e;
   });
 
   if (res.status === 401) {
@@ -61,7 +94,7 @@ export async function api<T = unknown>(
         `/login?redirect=${encodeURIComponent(pathname + search)}`,
       );
     }
-    throw new ApiError(401, "unauthorized", "unauthorized");
+    throw new ApiError(401, "Sign in again", "unauthorized");
   }
 
   const text = await res.text();
@@ -75,11 +108,10 @@ export async function api<T = unknown>(
   }
 
   if (!res.ok) {
-    const obj = (parsed as { code?: string; message?: string }) ?? {};
     throw new ApiError(
       res.status,
-      obj.message ?? `HTTP ${res.status}`,
-      obj.code,
+      responseMessage(res.status, res.headers.get("content-type"), parsed),
+      (parsed as { code?: string } | null)?.code,
     );
   }
   return parsed as T;

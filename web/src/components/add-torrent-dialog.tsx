@@ -174,7 +174,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
   const remainingCount = items.filter((i) => i.status !== "ok").length;
   const submitLabel = busy
     ? "Adding…"
-    : items.length <= 1
+    : remainingCount <= 1
       ? "Add torrent"
       : `Add ${remainingCount} torrents`;
 
@@ -361,8 +361,9 @@ function ItemRow({
           </ItemTitle>
           <ItemDescription
             className={cn(
-              "line-clamp-1",
-              item.status === "error" && "text-destructive",
+              item.status === "error"
+                ? "line-clamp-none text-destructive"
+                : "line-clamp-1",
             )}
             title={item.message}
           >

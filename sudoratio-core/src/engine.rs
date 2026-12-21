@@ -1014,7 +1014,7 @@ impl Engine {
         let preset = self
             .presets
             .get(preset_id)
-            .ok_or(SudoratioError::TorrentNotFound)?;
+            .ok_or(SudoratioError::PresetNotFound)?;
         let id = TorrentId(meta.info_hash_bytes);
         let name: Arc<str> = meta.name.into();
         let ih: Arc<str> = meta.info_hash.clone().into();
