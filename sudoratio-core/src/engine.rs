@@ -18,7 +18,7 @@ use crate::persistence::Persistence;
 use crate::preset::{
     Preset, PresetError, PresetPolicy, PresetPolicyUpdate, PresetRegistry, PresetRollup,
 };
-use crate::profile::{self, ClientProfileSpec, PeerId};
+use crate::profile::{self, ClientProfileSpec};
 use crate::scheduler;
 use crate::state::{ClientProfileRecord, Engine, SeedingState};
 use crate::torrent::{
@@ -26,6 +26,7 @@ use crate::torrent::{
     ClientProfileSummary, HealthStatus, MetainfoTorrent, SeedingStatus, StopReason, StoredAnnounce,
     Torrent, TorrentEntry, TorrentId, TorrentMutable, TorrentQuery, TorrentSort, TorrentState,
 };
+use crate::wire::handshake::Handshake;
 
 impl Engine {
     /// Open or create persistence at `data_dir/session.sqlite3`, restore presets and
@@ -1144,11 +1145,12 @@ impl Engine {
         Ok(handle.bound_port)
     }
 
-    /// The peer ID for handshakes, the same as in announces.
-    pub(crate) fn handshake_peer_id(&self, info_hash: &[u8; 20]) -> Option<PeerId> {
+    /// The handshake of the torrent's client, with the same peer ID as in announces.
+    pub(crate) fn handshake(&self, info_hash: &[u8; 20]) -> Option<Handshake> {
         let e = self.torrents.get(&TorrentId(*info_hash))?;
         let spec = e.state.lock().client.clone()?;
-        Some(self.announce_peer_id(&spec, info_hash, AnnounceEvent::None))
+        let peer_id = self.announce_peer_id(&spec, info_hash, AnnounceEvent::None);
+        Some(Handshake::new(spec.handshake_reserved, *info_hash, peer_id))
     }
 
     /// Stop orchestrator, drain inflight, send parallel `stopped`, abort peer listener.
@@ -2378,7 +2380,7 @@ peer_id.prefix = "-qB5990-"
         requests
     }
 
-    /// `(profile, info_hash, query after the peer ID, headers after Host)`, as captured from
+    /// `(profile, info_hash, query after the peer ID, headers)`, as captured from
     /// the real clients, except that reqwest adds `Accept` for libtorrent ones. `KEY` and `key` are 8 hex
     /// digits in that case, `Key` 8 letters or digits.
     const CAPTURED: &[(&str, &str, &str, &str)] = &[
@@ -2386,32 +2388,44 @@ peer_id.prefix = "-qB5990-"
             "deluge@2.2.0_2.1.3",
             "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
-            "User-Agent: Deluge/2.2.0 libtorrent/2.1.3.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
+            "Host: HOST\r\nUser-Agent: Deluge/2.2.0 libtorrent/2.1.3.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
         ),
         (
-            "qbittorrent@5.2.3",
+            "qbittorrent@5.3.1",
             "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
-            "User-Agent: qBittorrent/5.2.3\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
+            "Host: HOST\r\nUser-Agent: qBittorrent/5.3.1\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
         ),
         // The addresses are from Transmission's source; the capture had no public address.
         (
             "transmission@4.1.5",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&numwant=80&key=KEY&compact=1&supportcrypto=1{event}&ipv4=203.0.113.7",
-            "User-Agent: Transmission/4.1.5\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+            "Host: HOST\r\nUser-Agent: Transmission/4.1.5\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
         ),
         (
             "rtorrent@0.16.31",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
             "&compact=1&key=key&port=51413&uploaded=0&downloaded=0&left=0{event}",
-            "User-Agent: rtorrent/0.16.31\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+            "Host: HOST\r\nUser-Agent: rtorrent/0.16.31\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
+        ),
+        (
+            "utorrent@3.6.0_47390",
+            "g%26%b37%10o%f9%a5%a8V%20%e3%28%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1",
+            "Host: HOST\r\nUser-Agent: uTorrent/360(113359134)(47390)\r\nAccept-Encoding: gzip\r\nConnection: Close\r\nAccept: */*\r\n",
+        ),
+        (
+            "bittorrent@7.11.0_47391",
+            "g%26%b37%10o%f9%a5%a8V%20%e3%28%99M%bb%8a%d3%d3%10",
+            "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1",
+            "Host: HOST\r\nUser-Agent: BitTorrent/7110(258062623)(47391)\r\nAccept-Encoding: gzip\r\nConnection: Close\r\nAccept: */*\r\n",
         ),
         (
             "biglybt@4.2.0.0",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
-            "&supportcrypto=1&port=51413&azudp=51413&uploaded=0&downloaded=0&left=0&corrupt=0{event}&numwant=100&no_peer_id=1&compact=1&key=Key&azver=3",
-            "User-Agent: BiglyBT 4.2.0.0\r\nConnection: close\r\nAccept-Encoding: gzip\r\nAccept: text/html, image/gif, image/jpeg, */*; q=0.2\r\n",
+            "&supportcrypto=1&port=51413&azudp=51413&uploaded=0&downloaded=0&left=0&corrupt=0{event}&numwant=60&no_peer_id=1&compact=1&key=Key&azver=3",
+            "User-Agent: BiglyBT 4.2.0.0\r\nConnection: close\r\nAccept-Encoding: gzip\r\nHost: HOST\r\nAccept: text/html, image/gif, image/jpeg, */*; q=0.2\r\n",
         ),
     ];
 
@@ -2427,13 +2441,13 @@ peer_id.prefix = "-qB5990-"
                 if event == "&event=stopped" {
                     query = query
                         .replace("numwant=200", "numwant=0")
-                        .replace("numwant=100", "numwant=0")
+                        .replace("numwant=60", "numwant=0")
                         .replace("numwant=80", "numwant=0");
                 }
                 let line = format!(
-                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\nHost: 127\.0\.0\.1:[0-9]+\r\n{}\r\n$",
+                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\n{}\r\n$",
                     regex::escape(info_hash),
-                    regex::escape(headers)
+                    regex::escape(headers).replace("HOST", r"127\.0\.0\.1:[0-9]+")
                 );
                 assert!(
                     regex::Regex::new(&line).unwrap().is_match(raw),
@@ -2447,9 +2461,10 @@ peer_id.prefix = "-qB5990-"
     async fn tracker_id_is_returned_where_each_client_puts_it() {
         for (profile, wanted) in [
             ("deluge@2.2.0", "&redundant=0&trackerid=a%2fb HTTP"),
-            ("qbittorrent@5.2.3", "&redundant=0&trackerid=a%2fb HTTP"),
+            ("qbittorrent@5.3.1", "&redundant=0&trackerid=a%2fb HTTP"),
             ("transmission@4.1.5", "&trackerid=a%2Fb&ipv4="),
             ("rtorrent@0.16.30", "&trackerid=a%2Fb&port="),
+            ("biglybt@4.2.0.0", "&corrupt=0&trackerid=a%2Fb&"),
         ] {
             let body = "d8:intervali1800e5:peers0:10:tracker id3:a/be";
             let sent = announce_cycle(profile, body).await;
@@ -2559,6 +2574,52 @@ peer_id.prefix = "-qB5990-"
             let raw = scraped(2).unwrap();
             assert!(regex::Regex::new(&line).unwrap().is_match(&raw), "{raw}");
         }
+    }
+
+    /// As captured: one peer ID and key for all torrents, kept on a resume and replaced by a
+    /// restart, and one scrape per torrent and launch, before `started`.
+    #[tokio::test]
+    async fn utorrent_shares_its_identity_and_scrapes_on_load() {
+        let dir = data_dir();
+        let engine = open(dir.path()).await;
+        pin(&engine, "utorrent@3.6.0_47390").await;
+        let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let ids = [add(&engine, 1, &url).await, add(&engine, 2, &url).await];
+        let started = |n: usize| {
+            let sent = sent.lock();
+            sent.iter().filter(|r| r.contains("event=started")).count() >= n
+        };
+        until("started", || started(2)).await;
+        assert!(engine.pause_torrents(&ids).await.is_empty());
+        assert!(engine.resume_torrents(&ids).await.is_empty());
+        until("resumed", || started(4)).await;
+        engine.send_due_scrapes();
+        engine.shutdown().await;
+        let first = std::mem::take(&mut *sent.lock());
+        let engine = open(dir.path()).await;
+        // Announces are spread out after a restart; a resume sends them now.
+        assert!(engine.pause_torrents(&ids).await.is_empty());
+        assert!(engine.resume_torrents(&ids).await.is_empty());
+        until("restarted", || started(2)).await;
+        let second = sent.lock().clone();
+
+        let mut identities = Vec::new();
+        for run in [&first, &second] {
+            for hash in ["%01", "%02"] {
+                let mut mine = run.iter().filter(|r| r.contains(&hash.repeat(20)));
+                assert!(mine.next().unwrap().starts_with("GET /scrape?"));
+                assert!(mine.all(|r| r.starts_with("GET /announce?")));
+            }
+            let announces = run.iter().filter(|r| r.starts_with("GET /announce?"));
+            let mut ids: Vec<_> = announces
+                .map(|r| (param(r, "peer_id"), param(r, "key")))
+                .collect();
+            ids.dedup();
+            assert_eq!(ids.len(), 1, "{ids:?}");
+            identities.push(ids[0]);
+        }
+        assert_ne!(identities[0].0, identities[1].0);
+        assert_ne!(identities[0].1, identities[1].1);
     }
 
     /// The announce ignores `files`, so only the scrape learns of the leechers.

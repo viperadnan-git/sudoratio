@@ -70,6 +70,7 @@ pub fn build_announce_query(input: &AnnounceQueryInput<'_>) -> Result<String, Su
     let peer_enc = url_encode(peer_id, &client.url_encoding);
     let numwant = match event {
         AnnounceEvent::Stopped => client.numwant_on_stop,
+        _ if params.left == 0 => client.numwant_seeding,
         _ => client.numwant,
     };
 
@@ -146,7 +147,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::*;
-    use crate::profile::{Case, KeyRandom, PeerIdRandom, PeerIdSpec, Renew, UrlEncoding};
+    use crate::profile::{Case, KeyRandom, PeerIdRandom, PeerIdSpec, Renew, Scrape, UrlEncoding};
 
     fn client_with_query(query: &str) -> ClientProfileSpec {
         ClientProfileSpec {
@@ -155,19 +156,22 @@ mod tests {
             version: "1".into(),
             query: query.into(),
             numwant: 10,
+            numwant_seeding: 10,
             numwant_on_stop: 50,
             headers: Vec::new(),
             peer_id: PeerIdSpec {
                 prefix: b"-UT1000-".into(),
                 random: PeerIdRandom::Alphanumeric,
                 renew: Renew::Never,
+                shared: false,
             },
             key: None,
             url_encoding: UrlEncoding {
                 unreserved: "-:".into(),
                 hex: Case::Lower,
             },
-            scrape: false,
+            scrape: Scrape::Never,
+            handshake_reserved: [0; 8],
         }
     }
 

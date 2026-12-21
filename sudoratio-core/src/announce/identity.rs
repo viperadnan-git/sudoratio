@@ -1,12 +1,17 @@
-//! The peer IDs and tracker keys in use, per torrent.
+//! The peer IDs and tracker keys in use, per torrent or shared by a client's torrents.
+
+use dashmap::DashMap;
 
 use crate::profile::refresh::IdCache;
-use crate::profile::PeerId;
+use crate::profile::{KeySpec, PeerId, PeerIdSpec};
 
 #[derive(Default)]
 pub(crate) struct AnnounceIdentities {
     pub(crate) peer_id: IdCache<PeerId>,
     pub(crate) key: IdCache<String>,
+    /// By client and settings: an edited client needs another one.
+    pub(crate) shared_peer_id: DashMap<(String, PeerIdSpec), PeerId>,
+    pub(crate) shared_key: DashMap<(String, KeySpec), String>,
 }
 
 impl AnnounceIdentities {

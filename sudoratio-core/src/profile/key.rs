@@ -37,6 +37,7 @@ mod tests {
                 case,
                 renew,
                 keep_on_restart: false,
+                shared: false,
             })
         };
         for _ in 0..200 {

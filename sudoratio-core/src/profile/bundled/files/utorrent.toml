@@ -26,3 +26,11 @@ headers = [
 peer_id = { prefix = "-UT354S-\u00d2\u00ad", random = "bytes", renew = "never" }
 key = { random = "hex8", case = "upper", renew = "on_start" }
 url_encoding = { unreserved = "-", hex = "lower" }
+
+[version."3.6.0_47390"]
+inherits = "3.5.4_44498"
+user_agent = "uTorrent/360(113359134)(47390)"
+peer_id = { prefix = "-UT360S-\u001e\u00b9", shared = true }
+key = { renew = "never", shared = true }
+scrape = "on_load"
+handshake_reserved = "0000000000100005"

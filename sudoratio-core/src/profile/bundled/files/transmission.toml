@@ -59,4 +59,5 @@ headers = [
 peer_id = { prefix = "-TR4150-", random = "transmission_checksum", renew = "never" }
 key = { random = "hex8", case = "upper", renew = "never" }
 url_encoding = { unreserved = "-._~", hex = "upper" }
-scrape = true
+scrape = "transmission"
+handshake_reserved = "0000000000100005"

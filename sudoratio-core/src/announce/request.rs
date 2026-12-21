@@ -8,7 +8,7 @@ use reqwest::{StatusCode, Url};
 use super::route::Route;
 use crate::error::SudoratioError;
 
-/// Clients send `Host` first, so it is set here instead of by reqwest, which adds it last.
+/// `Host` goes where the profile has it, else first. reqwest would add it last.
 /// Redirects are followed here too: reqwest would repeat the first `Host` to the next one.
 pub(crate) async fn send_announce_get(
     route: &Route,
@@ -29,7 +29,7 @@ pub(crate) async fn send_announce_get(
             req = req.header(HOST, host_header(&url));
         }
         for (k, v) in profile_headers {
-            req = req.header(k, v);
+            req = req.header(k, v.replace("{host}", &host_header(&url)));
         }
         let resp = req
             .timeout(deadline.saturating_duration_since(Instant::now()))

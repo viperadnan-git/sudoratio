@@ -69,7 +69,7 @@ Accept: */*
 | `uploaded`, `downloaded` | What the [bandwidth model](#bandwidth-model) added since the last `started` |
 | `left` | The bandwidth model |
 | `event` | The [event](#announce-timing); left out of regular announces |
-| `numwant` | The profile, with a separate value for `stopped` |
+| `numwant` | The profile, with separate values for seeding and for `stopped` |
 | `trackerid` | The `tracker id` this tracker sent last, if any. Forgotten on restart |
 | `ip`, `ipv6` | Your public address, only if the profile asks for it. One address is looked up, so a client that sends both only sends that one |
 
@@ -103,7 +103,9 @@ delay = max(interval, min interval) + random(0 … max_announce_jitter) seconds
 
 ## Scrape
 
-Profiles with `scrape = true`, which are the Transmission ones, follow Transmission's rules:
+Profiles with `scrape = "on_load"`, µTorrent 3.6.0 and BitTorrent 7.11.0, scrape a torrent once after each launch, just before its first `started`.
+
+Those with `scrape = "transmission"` follow Transmission's rules:
 
 - An announce response with `complete`, `incomplete` and `downloaded` makes a scrape unnecessary for 30 minutes. Otherwise one is sent within 10 seconds, at most every 30 minutes or the tracker's `min_request_interval`.
 - Active torrents due at the same time on the same tracker share a request, up to 60.
@@ -137,7 +139,7 @@ upload = speed × max(downloaded ÷ size, 0.05)      0 until something is downlo
 
 sudoratio accepts peer connections and dials peers returned by the tracker, unless the preset has a [proxy](configuration.md#proxies). Both work the same way:
 
-1. Exchange the 68-byte [BEP 3](https://www.bittorrent.org/beps/bep_0003.html) handshake, using the same peer ID as the announces.
+1. Exchange the 68-byte [BEP 3](https://www.bittorrent.org/beps/bep_0003.html) handshake, using the same peer ID as the announces and the reserved bytes of the client profile.
 2. Read and discard whatever the peer sends.
 3. Close when the peer disconnects, or after 180 seconds.
 
@@ -210,7 +212,7 @@ Each entry holds the full request and response, including failures. Results are 
 
 ## Limitations
 
-Announces were compared with captures from Deluge 2.2.0 with libtorrent 2.0.11 and 2.1.3, qBittorrent 5.2.3, Transmission 4.1.5, rTorrent 0.16.30 and 0.16.31, and BiglyBT 4.2.0.0. Other profiles have not been checked against a running client.
+Announces were compared with captures from Deluge 2.2.0 with libtorrent 2.0.11 and 2.1.3, qBittorrent 5.2.3 and 5.3.1, Transmission 4.1.5, rTorrent 0.16.30 and 0.16.31, BiglyBT 4.2.0.0, µTorrent 3.6.0 and BitTorrent 7.11.0. Other profiles have not been checked against a running client.
 
 Allow for these differences when you design an experiment or compare results with a real client.
 
@@ -218,10 +220,9 @@ Allow for these differences when you design an experiment or compare results wit
 | --- | --- |
 | **Data transfer** | No pieces are exchanged, so no peer can confirm the reported totals. |
 | **Peer behaviour** | Connections stay silent after the handshake. |
-| **Handshake** | Only the peer ID comes from the profile. The reserved bits are the same for every client. |
-| **BiglyBT** | It asks for 60 peers when seeding and 100 when downloading; sudoratio always asks for 100. It also sends `Host` after `Accept-Encoding`, not first. |
+| **Handshake** | The reserved bytes advertise the features the client supports by default, but sudoratio uses none of them. |
 | **TLS** | The handshake is that of the system's TLS library, not the named client. |
 | **HTTP** | HTTP/1.1 only. The HTTP library adds `Accept`, which libtorrent clients do not send. The recorded history leaves out `Host` and this `Accept`. |
-| **Scrape** | A failed scrape does not switch to another tracker, and scrapes are never made smaller for a tracker that refuses long URLs. Transmission does both. |
+| **Scrape** | A failed scrape does not switch to another tracker, and scrapes are never made smaller for a tracker that refuses long URLs. Transmission does both. µTorrent and BitTorrent scrape all torrents of a tracker in one request at launch; sudoratio scrapes each one before its `started`. |
 | **Speeds** | Random within a range. Congestion, disk limits and individual peers are not modelled. |
 | **Timing** | Follows the tracker's interval plus jitter. A real client also announces in response to user and network activity. |

@@ -77,6 +77,11 @@ impl Engine {
         event: AnnounceEvent,
     ) -> PeerId {
         let spec = &client.peer_id;
+        if spec.shared {
+            let ids = &self.identities.shared_peer_id;
+            let id = ids.entry((client.id.clone(), spec.clone()));
+            return *id.or_insert_with(|| generate_peer_id(spec));
+        }
         let ids = &self.identities.peer_id;
         ids.get(info_hash, event, spec.renew, || generate_peer_id(spec))
     }
@@ -98,6 +103,11 @@ impl Engine {
                 });
                 return Some(key);
             }
+        }
+        if spec.shared {
+            let keys = &self.identities.shared_key;
+            let key = keys.entry((client.id.clone(), spec.clone()));
+            return Some(key.or_insert_with(|| generate_key(spec)).clone());
         }
         let keys = &self.identities.key;
         Some(keys.get(info_hash, event, spec.renew, || generate_key(spec)))

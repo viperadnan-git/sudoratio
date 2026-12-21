@@ -2,7 +2,7 @@
 //! pattern. See `peer::handle_connection` (inbound) and `dialer::spawn_dials` (outbound).
 
 mod dialer;
-mod handshake;
+pub(crate) mod handshake;
 mod listener;
 mod mse;
 mod peer;

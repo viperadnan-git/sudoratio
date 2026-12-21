@@ -19,6 +19,7 @@ use self::headers::build_request_headers;
 use self::query::{build_announce_query, join_announce_url, AnnounceQueryInput};
 use self::request::{request_error, send_announce_get};
 use self::response::{parse_tracker_announce, trace_body_for_bencode_decode_error};
+use crate::profile::Scrape;
 use crate::scheduler::slots::STOPPED_TIMEOUT;
 use crate::state::Engine;
 use crate::torrent::{
@@ -49,6 +50,7 @@ fn cap_chars(s: &str, max_chars: usize) -> String {
 
 fn announce_headers_record(src: &[(String, String)]) -> Vec<AnnounceHttpHeader> {
     src.iter()
+        .filter(|(_, v)| !v.contains("{host}"))
         .map(|(k, v)| AnnounceHttpHeader {
             name: cap_chars(k, 128),
             value: cap_chars(v, 512),
@@ -222,6 +224,10 @@ impl Engine {
         });
         let peer_id = self.announce_peer_id(client, &info_hash_bytes, event);
         let tracker_key = self.announce_key(client, &info_hash_bytes, event);
+        if client.scrape == Scrape::OnLoad && event == AnnounceEvent::Started {
+            self.scrape_on_load(torrent_id, &announce_base, client, session)
+                .await;
+        }
         let public_ip = public_ip::resolve_tracker_reported_ip(&route, &client.query).await;
         let params = AnnounceRequestParams {
             port,
@@ -322,7 +328,7 @@ impl Engine {
                         if let Some(id) = p.tracker_id.filter(|_| same_identity) {
                             s.tracker_ids.insert(announce_base.clone(), id);
                         }
-                        if client.scrape {
+                        if client.scrape != Scrape::Never {
                             // Scrapes fill in what announces leave out.
                             seeders = seeders.or(s.last_seeders);
                             leechers = leechers.or(s.last_leechers);
@@ -330,7 +336,10 @@ impl Engine {
                         s.last_seeders = seeders.or(s.last_seeders);
                         s.last_leechers = leechers.or(s.last_leechers);
                         s.note_leechers(leechers);
-                        if client.scrape && same_identity && event != AnnounceEvent::Stopped {
+                        if client.scrape == Scrape::Transmission
+                            && same_identity
+                            && event != AnnounceEvent::Stopped
+                        {
                             let has_counts =
                                 p.seeders.is_some() && p.leechers.is_some() && p.has_downloads;
                             s.scrape
