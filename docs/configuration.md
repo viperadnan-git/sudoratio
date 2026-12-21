@@ -47,8 +47,25 @@ Every torrent belongs to a preset. Changes apply to all of its torrents without 
 | `min_swarm_seeders_to_seed` | `0` | Stop if the tracker reports fewer seeders; `0` turns it off |
 | `max_announce_jitter` | `8` | Up to this many random seconds added to each announce interval |
 | `client_profile_id` | none | Client profile, such as `qbittorrent@5.3.1`. None uses the active profile. |
+| `proxy` | none | [Proxy](#proxies) for tracker requests |
 
 The active profile is `deluge@2.2.0` at every start. To keep another one across restarts, set it on the preset.
+
+### Proxies
+
+A preset's `proxy` carries its announces, its scrapes and the public IP lookup behind `{ip}` and `{ipv6}`. If the proxy fails, the request fails; it is never sent directly instead.
+
+| URL | Tracker names are looked up by |
+| --- | --- |
+| `http://host:8080`, `https://host:8443` | The proxy |
+| `socks5h://host:1080`, `socks4a://host:1080` | The proxy |
+| `socks5://host:1080`, `socks4://host:1080` | This server's DNS |
+
+Add a login as `scheme://user:password@host:port`, with special characters percent-encoded. SOCKS4 proxies ignore it, and reach IPv4 trackers only. It is saved as plain text in `session.sqlite3`.
+
+Torrents in a preset with a proxy do not dial peers, because that would show peers the server's own address. The port they announce is still the server's, so peers can only connect if the proxy forwards it.
+
+Presets without a proxy use the system's: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`. Those do not stop peers from being dialled.
 
 ## Client files
 

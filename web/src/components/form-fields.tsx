@@ -25,6 +25,14 @@ import { Switch } from "@/components/ui/switch";
 import { clientLabel, groupByClient } from "@/lib/clients";
 import { useFieldContext } from "@/lib/form-contexts";
 import { isHexColor, PRESET_SWATCHES } from "@/lib/preset-colors";
+import {
+  formatProxy,
+  hasLogin,
+  PROXY_TYPES,
+  type Proxy as ProxyParts,
+  parseProxy,
+  withAddress,
+} from "@/lib/proxy";
 import { useProfiles } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -360,6 +368,97 @@ export function ClientProfileField() {
               </option>
             ))}
           </NativeSelect>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ProxyField() {
+  const field = useFieldContext<string | null>();
+  const proxy = parseProxy(field.state.value);
+  const { isValid, isBlurred, errors } = field.state.meta;
+  // Choosing a type leaves the address empty; that is no mistake yet.
+  const isInvalid = !isValid && (isBlurred || !!proxy.address);
+  const set = (p: ProxyParts) => field.handleChange(formatProxy(p));
+  const id = (part: string) => `${field.name}-${part}`;
+
+  return (
+    <div className="px-4 py-5 md:px-5">
+      <CardTitle>Proxy</CardTitle>
+      <CardDescription className="mt-1">
+        {proxy.scheme
+          ? "Trackers see the proxy’s address. Connections to peers are off, so they can’t see yours."
+          : "Hides this server’s address from trackers."}
+      </CardDescription>
+      <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-[11rem_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+        <Field className="col-span-2 gap-1.5 md:col-span-1">
+          <FieldLabel htmlFor={id("type")}>Type</FieldLabel>
+          <NativeSelect
+            id={id("type")}
+            value={proxy.scheme}
+            onChange={(e) => set({ ...proxy, scheme: e.currentTarget.value })}
+          >
+            <option value="">No proxy</option>
+            {PROXY_TYPES.filter(
+              (t) => !t.local || t.scheme === proxy.scheme,
+            ).map((t) => (
+              <option key={t.scheme} value={t.scheme}>
+                {t.label}
+              </option>
+            ))}
+          </NativeSelect>
+        </Field>
+        <Field
+          data-invalid={isInvalid}
+          className="col-span-2 gap-1.5 md:not-last:col-span-1 md:last:col-span-3"
+        >
+          <FieldLabel htmlFor={id("address")}>Address or URL</FieldLabel>
+          <Input
+            id={id("address")}
+            inputMode="url"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder={
+              proxy.scheme ? "host:1080" : "host:1080, or paste a proxy URL"
+            }
+            aria-invalid={isInvalid}
+            aria-describedby={isInvalid ? id("error") : undefined}
+            value={proxy.address}
+            onBlur={field.handleBlur}
+            onChange={(e) => set(withAddress(proxy, e.currentTarget.value))}
+          />
+          {isInvalid && <FieldError id={id("error")} errors={errors} />}
+        </Field>
+        {proxy.scheme && hasLogin(proxy.scheme) && (
+          <>
+            <Field className="gap-1.5">
+              <FieldLabel htmlFor={id("user")}>Username</FieldLabel>
+              <Input
+                id={id("user")}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Optional"
+                value={proxy.user}
+                onChange={(e) => set({ ...proxy, user: e.currentTarget.value })}
+              />
+            </Field>
+            <Field className="gap-1.5">
+              <FieldLabel htmlFor={id("password")}>Password</FieldLabel>
+              <Input
+                id={id("password")}
+                type="password"
+                autoComplete="new-password"
+                placeholder="Optional"
+                value={proxy.password}
+                onChange={(e) =>
+                  set({ ...proxy, password: e.currentTarget.value })
+                }
+              />
+            </Field>
+          </>
         )}
       </div>
     </div>

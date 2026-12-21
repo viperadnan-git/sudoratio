@@ -20,7 +20,7 @@ num-bigint = "0.5"
 parking_lot = "0.13"
 rand = "0.10"
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "native-tls-no-alpn", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "native-tls-no-alpn", "socks", "system-proxy"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_bencode = "0.2"

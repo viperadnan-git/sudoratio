@@ -133,7 +133,7 @@ upload = speed × max(downloaded ÷ size, 0.05)      0 until something is downlo
 
 ## Peer connections
 
-sudoratio accepts peer connections and dials peers returned by the tracker. Both work the same way:
+sudoratio accepts peer connections and dials peers returned by the tracker, unless the preset has a [proxy](configuration.md#proxies). Both work the same way:
 
 1. Exchange the 68-byte [BEP 3](https://www.bittorrent.org/beps/bep_0003.html) handshake, using the same peer ID as the announces.
 2. Read and discard whatever the peer sends.

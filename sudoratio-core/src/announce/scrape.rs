@@ -12,6 +12,7 @@ use super::query::join_announce_url;
 use super::request::{request_error, send_announce_get};
 use super::unix_millis_now;
 use crate::error::SudoratioError;
+use crate::preset::PresetPolicy;
 use crate::profile::codec::url_encode;
 use crate::state::Engine;
 use crate::torrent::{ClientProfileId, TorrentId};
@@ -141,7 +142,7 @@ impl Engine {
                 }
             }
             if let Some(url) = e.current_tracker().as_deref().and_then(scrape_url) {
-                due.push((*e.key(), url));
+                due.push((*e.key(), url, e.policy_snapshot()));
             }
         }
         if due.is_empty() {
@@ -149,28 +150,36 @@ impl Engine {
         }
         let engine = self.clone();
         tokio::spawn(async move {
-            let mut groups: HashMap<(String, ClientProfileId), Vec<TorrentId>> = HashMap::new();
-            for (tid, url) in due {
+            let mut groups: HashMap<_, (_, Vec<TorrentId>)> = HashMap::new();
+            for (tid, url, policy) in due {
                 if let Some(profile) = engine.resolve_profile_for_torrent(tid).await {
-                    groups.entry((url, profile)).or_default().push(tid);
+                    let group = (url, profile, policy.proxy.clone());
+                    let (_, ids) = groups.entry(group).or_insert((policy, Vec::new()));
+                    ids.push(tid);
                 }
             }
-            for ((url, profile), ids) in groups {
+            for ((url, profile, _), (policy, ids)) in groups {
                 for ids in ids.chunks(MAX_HASHES) {
                     let (engine, url) = (engine.clone(), url.clone());
-                    let (profile, ids) = (profile.clone(), ids.to_vec());
-                    tokio::spawn(async move { engine.scrape(&url, &profile, &ids).await });
+                    let (profile, policy, ids) = (profile.clone(), policy.clone(), ids.to_vec());
+                    tokio::spawn(async move { engine.scrape(&url, &profile, &policy, &ids).await });
                 }
             }
         });
     }
 
-    async fn scrape(&self, url: &str, profile: &ClientProfileId, ids: &[TorrentId]) {
+    async fn scrape(
+        &self,
+        url: &str,
+        profile: &ClientProfileId,
+        policy: &PresetPolicy,
+        ids: &[TorrentId],
+    ) {
         let _permit = match &self.announce_concurrency {
             Some(sem) => sem.acquire().await.ok(),
             None => None,
         };
-        let result = match self.fetch_scrape(url, profile, ids).await {
+        let result = match self.fetch_scrape(url, profile, policy, ids).await {
             Ok(Some(response)) => Ok(response),
             // The client changed to one that doesn't scrape.
             Ok(None) => return,
@@ -204,6 +213,7 @@ impl Engine {
         &self,
         url: &str,
         profile: &ClientProfileId,
+        policy: &PresetPolicy,
         ids: &[TorrentId],
     ) -> Result<Option<ScrapeResponse>, SudoratioError> {
         let Some(spec) = self.profiles.get(profile).map(|p| p.spec.clone()) else {
@@ -219,7 +229,14 @@ impl Engine {
         let url = join_announce_url(url, &hashes.join("&"));
         let headers = build_request_headers(&spec);
         let redirects = self.config.load().http_tracker.redirect_limit();
-        let resp = send_announce_get(&self.http, &url, &headers, TIMEOUT, redirects).await?;
+        let resp = send_announce_get(
+            &self.route(policy)?.http,
+            &url,
+            &headers,
+            TIMEOUT,
+            redirects,
+        )
+        .await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             return Err(SudoratioError::AnnounceHttp(format!("HTTP {status}")));

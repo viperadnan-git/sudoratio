@@ -16,6 +16,7 @@ import {
   NullableNumberRow,
   NumberInput,
   NumberRow,
+  ProxyField,
   SwitchRow,
 } from "@/components/form-fields";
 import { fieldContext, formContext } from "@/lib/form-contexts";
@@ -29,6 +30,7 @@ export const { useAppForm, withFieldGroup, withForm } = createFormHook({
     InlineEditField,
     ColorPickerField,
     ClientProfileField,
+    ProxyField,
   },
   formComponents: {},
   fieldContext,

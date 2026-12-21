@@ -23,6 +23,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { useAppForm } from "@/lib/form-hook";
 import { PRESET_SWATCHES } from "@/lib/preset-colors";
+import { describeProxy } from "@/lib/proxy";
 import {
   configQuery,
   fetchConfigDefaults,
@@ -499,7 +500,23 @@ function buildPresetDiff(preset: Preset, value: PresetForm): DiffListItem[] {
     items.push({ key: "Name", from: preset.name, to: value.name });
   if (value.color.toLowerCase() !== preset.color.toLowerCase())
     items.push({ key: "Colour", from: preset.color, to: value.color });
-  items.push(...diffList(preset.policy, value.policy));
+  const { client_profile_id: client, proxy, ...policy } = value.policy;
+  const old = preset.policy;
+  if (client !== old.client_profile_id)
+    items.push({
+      key: "Client",
+      from: old.client_profile_id ?? "Active client",
+      to: client ?? "Active client",
+    });
+  if (proxy !== old.proxy) {
+    const [from, to] = [describeProxy(old.proxy), describeProxy(proxy)];
+    items.push({
+      key: "Proxy",
+      from,
+      to: from === to ? "New password" : to,
+    });
+  }
+  items.push(...diffList(old, policy));
   return items;
 }
 
@@ -790,7 +807,7 @@ function fmtKey(key: string): string {
 
 function diffList<T extends ConfigBody | PresetPolicy>(
   prev: T,
-  next: T,
+  next: Partial<T>,
 ): DiffListItem[] {
   return (Object.keys(next) as (keyof T & string)[])
     .filter((k) => next[k] !== prev[k])

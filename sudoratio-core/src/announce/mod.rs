@@ -6,6 +6,7 @@ pub(crate) mod public_ip;
 pub(crate) mod query;
 pub(crate) mod request;
 pub(crate) mod response;
+pub(crate) mod route;
 pub(crate) mod scrape;
 pub mod trace;
 
@@ -171,7 +172,16 @@ impl Engine {
             .clone();
         let client = spec.as_ref();
 
-        let (info_hash_bytes, tracker_idx, announce_base, tracker_id, uploaded, downloaded, left) = {
+        let (
+            info_hash_bytes,
+            tracker_idx,
+            announce_base,
+            tracker_id,
+            uploaded,
+            downloaded,
+            left,
+            route,
+        ) = {
             let ent = self
                 .torrents
                 .get(&torrent_id)
@@ -192,7 +202,8 @@ impl Engine {
             let dl = overrides.downloaded.unwrap_or(session_down);
             let le = overrides.left.unwrap_or_else(|| ent.left());
             let tracker_id = ent.state.lock().tracker_ids.get(&base).cloned();
-            (ih, idx, base, tracker_id, up, dl, le)
+            let route = self.route(&ent.policy_snapshot())?;
+            (ih, idx, base, tracker_id, up, dl, le, route)
         };
 
         let bound = self
@@ -206,9 +217,7 @@ impl Engine {
         });
         let peer_id = self.announce_peer_id(client, &info_hash_bytes, event);
         let tracker_key = self.announce_key(client, &info_hash_bytes, event);
-        let public_ip = self
-            .resolve_tracker_reported_ip_for_query(&client.query)
-            .await;
+        let public_ip = public_ip::resolve_tracker_reported_ip(&route, &client.query).await;
         let params = AnnounceRequestParams {
             port,
             uploaded,
@@ -238,7 +247,7 @@ impl Engine {
             cfg.http_tracker.request_timeout()
         };
         let redirects = cfg.http_tracker.redirect_limit();
-        let resp = match send_announce_get(&self.http, &url, &headers, timeout, redirects).await {
+        let resp = match send_announce_get(&route.http, &url, &headers, timeout, redirects).await {
             Ok(r) => r,
             Err(e) => {
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {

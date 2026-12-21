@@ -12,6 +12,7 @@ use tokio::time::timeout;
 use super::handshake::{Handshake, HANDSHAKE_LEN};
 use super::mse::Conn;
 use crate::state::Engine;
+use crate::torrent::TorrentId;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -20,6 +21,12 @@ const IDLE_CAP: Duration = Duration::from_secs(180);
 pub fn spawn_dials(engine: Arc<Engine>, info_hash: [u8; 20], peers: Vec<SocketAddr>) {
     let cfg = engine.config.load();
     if !cfg.outbound_dial_enabled {
+        return;
+    }
+    // A direct connection would show peers the address that the proxy hides.
+    let tid = TorrentId(info_hash);
+    let policy = engine.torrents.get(&tid).map(|e| e.policy_snapshot());
+    if policy.is_none_or(|p| p.proxy.is_some()) {
         return;
     }
     let allow_loopback = cfg.outbound_dial_allow_loopback;

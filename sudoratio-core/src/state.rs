@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify, RwLock, Semaphore};
 
 use crate::announce::identity::AnnounceIdentities;
-use crate::announce::public_ip::TrackerReportedIpCache;
+use crate::announce::route::Route;
 use crate::bandwidth::BandwidthDispatcher;
 use crate::config::EngineConfig;
 use crate::profile::{generate_key, generate_peer_id, ClientProfileSpec, PeerId};
@@ -41,7 +41,9 @@ pub struct Engine {
     /// Held while a client file is read, changed and saved.
     pub(crate) client_edits: tokio::sync::Mutex<()>,
     pub(crate) torrents: DashMap<TorrentId, TorrentEntry>,
-    pub(crate) http: reqwest::Client,
+    pub(crate) direct: Arc<Route>,
+    /// By proxy URL. Emptied when a preset changes its proxy.
+    pub(crate) proxied: DashMap<String, Arc<Route>>,
     pub(crate) bandwidth: Arc<BandwidthDispatcher>,
     /// Set once on shutdown so the orchestrator loop can break out cleanly.
     pub(crate) shutting_down: AtomicBool,
@@ -54,8 +56,6 @@ pub struct Engine {
     pub(crate) orchestrator_notify: Arc<Notify>,
     /// All `peer_id` and tracker `key` caches; `renew` in the profile says how long they last.
     pub(crate) identities: AnnounceIdentities,
-    /// Resolved public IP for announce `{ip}` / `{ipv6}` placeholders (HTTP providers + cache).
-    pub(crate) tracker_reported_ip: Mutex<TrackerReportedIpCache>,
     /// Optional fan-out for announce traces (set by the embedder to persist or stream history).
     /// `None` means traces are dropped after the engine reads what it needs from them.
     pub(crate) announce_sink: Mutex<Option<mpsc::UnboundedSender<(TorrentId, AnnounceTrace)>>>,
@@ -71,16 +71,6 @@ pub(crate) struct SeedingState {
 }
 
 impl Engine {
-    /// Public IP for announce query placeholders, resolved when the active profile's `query`
-    /// contains `{ip}` or `{ipv6}`.
-    pub(crate) async fn resolve_tracker_reported_ip_for_query(
-        &self,
-        query: &str,
-    ) -> Option<std::net::IpAddr> {
-        crate::announce::public_ip::resolve_tracker_reported_ip(&self.tracker_reported_ip, query)
-            .await
-    }
-
     /// Drop all cached `peer_id` / `key` material; call when switching the active profile.
     pub(crate) fn clear_announce_identity_caches(&self) {
         self.identities.clear();

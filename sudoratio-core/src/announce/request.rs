@@ -72,7 +72,10 @@ mod tests {
     use super::*;
 
     fn client() -> reqwest::Client {
-        crate::config::HttpTrackerConfig::default().build_reqwest_client()
+        crate::config::HttpTrackerConfig::default()
+            .client_builder()
+            .build()
+            .unwrap()
     }
 
     async fn failure(url: &str) -> String {

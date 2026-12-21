@@ -21,6 +21,14 @@ export const presetPolicySchema = z.object({
   min_swarm_seeders_to_seed: whole(),
   max_announce_jitter: whole(),
   client_profile_id: z.string().nullable(),
+  proxy: z
+    .string()
+    .trim()
+    .regex(
+      /^(https?|socks4a?|socks5h?):\/\/([^/\s@]*@)?(\[[\da-f:.]+\]|[^/\s@:]+)(:\d{1,5})?\/?$/i,
+      "Enter the address, like host:1080",
+    )
+    .nullable(),
 });
 export type PresetPolicy = z.infer<typeof presetPolicySchema>;
 
@@ -36,6 +44,7 @@ export const DEFAULT_POLICY: PresetPolicy = {
   min_swarm_seeders_to_seed: 0,
   max_announce_jitter: 8,
   client_profile_id: null,
+  proxy: null,
 };
 
 /* ─────────────────────────── Preset (form) ───────────────────────── */

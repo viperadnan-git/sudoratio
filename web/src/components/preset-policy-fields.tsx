@@ -75,9 +75,14 @@ export const PresetPolicyFields = withFieldGroup({
         </group.Subscribe>
 
         <Card bleed className="py-0 lg:col-span-2">
-          <group.AppField name="client_profile_id">
-            {(field) => <field.ClientProfileField />}
-          </group.AppField>
+          <CardRows className="mb-0 border-t-0">
+            <group.AppField name="client_profile_id">
+              {(field) => <field.ClientProfileField />}
+            </group.AppField>
+            <group.AppField name="proxy">
+              {(field) => <field.ProxyField />}
+            </group.AppField>
+          </CardRows>
         </Card>
 
         <Section

@@ -10,7 +10,7 @@ use dashmap::DashMap;
 use parking_lot::Mutex as PlMutex;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::announce::public_ip::TrackerReportedIpCache;
+use crate::announce::route::Route;
 use crate::bandwidth::BandwidthDispatcher;
 use crate::config::EngineConfig;
 use crate::error::SudoratioError;
@@ -304,6 +304,9 @@ impl Engine {
         }
         if profile_changed {
             self.forget_preset_identities(id);
+        }
+        if prev_policy.is_some_and(|p| p.proxy != new_policy.proxy) {
+            self.proxied.clear();
         }
         self.orchestrator_notify.notify_one();
         scheduler::try_fill_slots(self).await;
@@ -1523,7 +1526,7 @@ fn build_engine(
     db: Persistence,
     data_dir: Option<PathBuf>,
 ) -> anyhow::Result<Arc<Engine>> {
-    let http = config.http_tracker.build_reqwest_client();
+    let direct = Arc::new(Route::new(&config.http_tracker, None)?);
     let bandwidth = Arc::new(BandwidthDispatcher::new(config.bandwidth_tick_ms.max(1)));
     let announce_concurrency = if config.max_concurrent_announces > 0 {
         Some(Arc::new(tokio::sync::Semaphore::new(
@@ -1543,7 +1546,8 @@ fn build_engine(
         active_profile: RwLock::new(None),
         client_edits: Default::default(),
         torrents: DashMap::new(),
-        http,
+        direct,
+        proxied: DashMap::new(),
         bandwidth,
         shutting_down: AtomicBool::new(false),
         seeding_state: PlMutex::new(SeedingState::default()),
@@ -1552,7 +1556,6 @@ fn build_engine(
         announce_inflight: AtomicUsize::new(0),
         orchestrator_notify: Arc::new(tokio::sync::Notify::new()),
         identities: Default::default(),
-        tracker_reported_ip: PlMutex::new(TrackerReportedIpCache::default()),
         announce_sink: PlMutex::new(None),
         listening_port: AtomicU16::new(0),
         peer_listener_task: Mutex::new(None),
@@ -1563,6 +1566,7 @@ fn build_engine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::announce::public_ip::TrackerReportedIpCache;
     use crate::torrent::TrackersHttp;
 
     const EXT: &str = r#"client = "qbittorrent"
@@ -1863,7 +1867,7 @@ peer_id.prefix = "-qB5990-"
     async fn announce_cycle(profile: &str, body: &'static str) -> Vec<String> {
         const INFO_HASH: &str = "6726b337106ff9a5a85620e328994dbb8ad3d310";
         let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
-        *engine.tracker_reported_ip.lock() = TrackerReportedIpCache {
+        *engine.direct.public_ip.lock() = TrackerReportedIpCache {
             ip: Some("203.0.113.7".parse().unwrap()),
             refresh_after: std::time::Instant::now() + Duration::from_secs(600),
         };
@@ -2086,6 +2090,71 @@ peer_id.prefix = "-qB5990-"
             let raw = scraped(2).unwrap();
             assert!(regex::Regex::new(&line).unwrap().is_match(&raw), "{raw}");
         }
+    }
+
+    /// The recording server is the proxy here: the tracker's name does not exist, so announces
+    /// can only arrive through it.
+    #[tokio::test]
+    async fn a_preset_proxy_carries_tracker_requests_and_stops_dials() {
+        use std::sync::atomic::AtomicUsize;
+        let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = peer.local_addr().unwrap().port();
+        let body = format!("d8:intervali1800e5:peersld2:ip9:127.0.0.14:porti{port}eeee");
+        let (tracker, sent) = recording_tracker(Box::leak(body.into_boxed_str()));
+        let dials = Arc::new(AtomicUsize::new(0));
+        let seen = dials.clone();
+        tokio::spawn(async move {
+            while peer.accept().await.is_ok() {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let config = EngineConfig {
+            outbound_dial_allow_loopback: true,
+            ..Default::default()
+        };
+        let engine = Engine::new(config, None).await.unwrap();
+        pin(&engine, "transmission@4.1.5");
+        engine.direct.public_ip.lock().ip = Some("203.0.113.7".parse().unwrap());
+        engine.direct.public_ip.lock().refresh_after = Instant::now() + Duration::from_secs(60);
+
+        add(&engine, 1, &tracker).await;
+        until("dialled without a proxy", || {
+            dials.load(Ordering::Relaxed) > 0
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = dials.load(Ordering::Relaxed);
+        sent.lock().clear();
+
+        let proxy = tracker.trim_end_matches("/announce").to_string();
+        let update = PresetPolicyUpdate {
+            proxy: Some(Some(proxy.clone())),
+            ..Default::default()
+        };
+        let default = crate::preset::DEFAULT_PRESET_ID;
+        engine.update_preset_policy(default, update).await.unwrap();
+        let policy = engine.get_preset(default).unwrap().policy.load_full();
+        let route = engine.route(&policy).unwrap();
+        *route.public_ip.lock() = TrackerReportedIpCache {
+            ip: Some("198.51.100.9".parse().unwrap()),
+            refresh_after: Instant::now() + Duration::from_secs(60),
+        };
+        let id = add(&engine, 2, "http://tracker.invalid/announce").await;
+        until("announced through the proxy", || {
+            engine.export_torrent(id).unwrap().runtime.announce_count > 0
+        })
+        .await;
+        engine.send_due_scrapes();
+        let through = |path: &str| {
+            let start = format!("GET http://tracker.invalid/{path}?info_hash=%02");
+            sent.lock().iter().find(|r| r.starts_with(&start)).cloned()
+        };
+        until("scraped through the proxy", || through("scrape").is_some()).await;
+        let announce = through("announce").unwrap();
+        assert!(announce.contains("&ipv4=198.51.100.9 "), "{announce}");
+        assert!(announce.contains("Host: tracker.invalid\r\n"), "{announce}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(dials.load(Ordering::Relaxed), before);
     }
 
     #[tokio::test]

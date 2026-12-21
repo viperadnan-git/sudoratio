@@ -30,7 +30,7 @@ impl HttpTrackerConfig {
     }
 
     /// Does not follow redirects; `send_announce_get` does.
-    pub(crate) fn build_reqwest_client(&self) -> reqwest::Client {
+    pub(crate) fn client_builder(&self) -> reqwest::ClientBuilder {
         let mut b = reqwest::Client::builder()
             .tcp_nodelay(true)
             .http1_title_case_headers()
@@ -48,7 +48,7 @@ impl HttpTrackerConfig {
         if let Some(secs) = self.pool_idle_timeout_secs {
             b = b.pool_idle_timeout(Some(Duration::from_secs(secs.max(1))));
         }
-        b.build().expect("reqwest tracker client")
+        b
     }
 }
 
