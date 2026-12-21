@@ -16,7 +16,7 @@ Flags win over environment variables, which win over the saved `config.json`.
 
 ## Engine
 
-These are saved to `config.json` and can be changed with `PATCH /api/v1/config`. Only `announce_port` applies immediately; the others need a restart.
+These are saved to `config.json` and can be changed with `PATCH /api/v1/config`. `announce_port`, the request timeout and the redirect limit apply immediately; the others need a restart.
 
 | Flag | Environment variable | Default | Purpose |
 | --- | --- | --- | --- |
@@ -26,7 +26,7 @@ These are saved to `config.json` and can be changed with `PATCH /api/v1/config`.
 | `--http-tracker-connect-timeout-secs` | `SUDORATIO_HTTP_TRACKER_CONNECT_TIMEOUT_SECS` | library default | Tracker connection timeout |
 | `--http-tracker-request-timeout-secs` | `SUDORATIO_HTTP_TRACKER_REQUEST_TIMEOUT_SECS` | `60` | Whole tracker request timeout. A `stopped` announce always gets 10 seconds. |
 | `--http-tracker-max-idle-per-host` | `SUDORATIO_HTTP_TRACKER_MAX_IDLE_PER_HOST` | library default | Idle connections kept per tracker |
-| `--http-tracker-max-redirects` | `SUDORATIO_HTTP_TRACKER_MAX_REDIRECTS` | library default | Redirects followed |
+| `--http-tracker-max-redirects` | `SUDORATIO_HTTP_TRACKER_MAX_REDIRECTS` | `10` | Redirects followed |
 | `--http-tcp-keepalive-secs` | `SUDORATIO_HTTP_TCP_KEEPALIVE_SECS` | library default | TCP keepalive |
 | `--http-pool-idle-timeout-secs` | `SUDORATIO_HTTP_POOL_IDLE_TIMEOUT_SECS` | library default | How long idle connections are kept |
 

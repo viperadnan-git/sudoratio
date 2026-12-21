@@ -1653,35 +1653,39 @@ mod tests {
         requests
     }
 
-    /// `(profile, info_hash, query after the peer ID)`, as captured from
-    /// the real clients. `KEY` and `key` are 8 hex digits in that case.
-    const CAPTURED: &[(&str, &str, &str)] = &[
+    /// `(profile, info_hash, query after the peer ID, headers after Host)`, as captured from
+    /// the real clients, except that reqwest adds `Accept` for libtorrent ones. `KEY` and `key` are 8 hex digits in that case.
+    const CAPTURED: &[(&str, &str, &str, &str)] = &[
         (
             "deluge@2.2.0",
             "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
+            "User-Agent: Deluge/2.2.0 libtorrent/2.0.11.0\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
         ),
         (
             "qbittorrent@5.2.3",
             "g%26%b37%10o%f9%a5%a8V%20%e3(%99M%bb%8a%d3%d3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&corrupt=0&key=KEY{event}&numwant=200&compact=1&no_peer_id=1&supportcrypto=1&redundant=0",
+            "User-Agent: qBittorrent/5.2.3\r\nAccept-Encoding: gzip\r\nConnection: close\r\nAccept: */*\r\n",
         ),
         // The addresses are from Transmission's source; the capture had no public address.
         (
             "transmission@4.1.5",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
             "&port=51413&uploaded=0&downloaded=0&left=0&numwant=80&key=KEY&compact=1&supportcrypto=1{event}&ipv4=203.0.113.7",
+            "User-Agent: Transmission/4.1.5\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
         ),
         (
             "rtorrent@0.16.30",
             "g%26%B37%10o%F9%A5%A8V%20%E3%28%99M%BB%8A%D3%D3%10",
             "&compact=1&key=key&port=51413&uploaded=0&downloaded=0&left=0{event}",
+            "User-Agent: rtorrent/0.16.30\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\n",
         ),
     ];
 
     #[tokio::test]
     async fn announces_match_captured_clients() {
-        for (profile, info_hash, query) in CAPTURED {
+        for (profile, info_hash, query, headers) in CAPTURED {
             let sent = announce_cycle(profile, "d8:intervali1800e5:peers0:e").await;
             for (raw, event) in sent.iter().zip(["&event=started", "", "&event=stopped"]) {
                 let mut query = regex::escape(&query.replace("{event}", event))
@@ -1693,8 +1697,9 @@ mod tests {
                         .replace("numwant=80", "numwant=0");
                 }
                 let line = format!(
-                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\n",
-                    regex::escape(info_hash)
+                    r"^GET /announce\?info_hash={}&peer_id=-[^&]+{query} HTTP/1\.1\r\nHost: 127\.0\.0\.1:[0-9]+\r\n{}\r\n$",
+                    regex::escape(info_hash),
+                    regex::escape(headers)
                 );
                 assert!(
                     regex::Regex::new(&line).unwrap().is_match(raw),

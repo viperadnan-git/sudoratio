@@ -80,12 +80,8 @@ impl Engine {
         &self,
         query: &str,
     ) -> Option<std::net::IpAddr> {
-        crate::announce::public_ip::resolve_tracker_reported_ip(
-            &self.http,
-            &self.tracker_reported_ip,
-            query,
-        )
-        .await
+        crate::announce::public_ip::resolve_tracker_reported_ip(&self.tracker_reported_ip, query)
+            .await
     }
 
     /// Drop all cached `peer_id` / `key` material; call when switching the active profile.

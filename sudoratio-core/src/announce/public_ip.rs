@@ -64,7 +64,6 @@ pub async fn try_fetch_public_ip(http: &reqwest::Client) -> Option<IpAddr> {
 
 /// Resolve IP for `build_announce_query` when the profile `query` uses `{ip}` or `{ipv6}`.
 pub(crate) async fn resolve_tracker_reported_ip(
-    http: &reqwest::Client,
     cache: &Mutex<TrackerReportedIpCache>,
     query: &str,
 ) -> Option<IpAddr> {
@@ -78,7 +77,7 @@ pub(crate) async fn resolve_tracker_reported_ip(
             return g.ip;
         }
     }
-    let fetched = try_fetch_public_ip(http).await;
+    let fetched = try_fetch_public_ip(&reqwest::Client::new()).await;
     let mut g = cache.lock();
     let now = Instant::now();
     match fetched {

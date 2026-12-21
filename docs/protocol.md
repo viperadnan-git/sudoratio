@@ -53,11 +53,11 @@ GET /announce
     &event=started
     &numwant=200
     &compact=1&no_peer_id=1&supportcrypto=1&redundant=0 HTTP/1.1
-user-agent: qBittorrent/5.3.1
-accept-encoding: gzip
-connection: close
-accept: */*
-host: 127.0.0.1:6969
+Host: 127.0.0.1:6969
+User-Agent: qBittorrent/5.3.1
+Accept-Encoding: gzip
+Connection: close
+Accept: */*
 ```
 
 | Parameter | Source |
@@ -198,6 +198,6 @@ Allow for these when you design an experiment or compare results with a real cli
 | **Peer behaviour** | Connections stay silent after the handshake. |
 | **Handshake** | Only the peer ID comes from the profile. The reserved bits are the same for every client. |
 | **TLS** | The handshake is that of the system's TLS library, not the named client. |
-| **HTTP** | HTTP/1.1 only. The HTTP library adds `Accept` and `Host`, and sends header names in lowercase. These additions are not in the recorded history. |
+| **HTTP** | HTTP/1.1 only. The HTTP library adds `Accept`, which libtorrent clients do not send. The recorded history leaves out `Host` and this `Accept`. |
 | **Speeds** | Random within a range. Congestion, disk limits and individual peers are not modelled. |
 | **Timing** | Follows the tracker's interval plus jitter. A real client also announces in response to user and network activity. |

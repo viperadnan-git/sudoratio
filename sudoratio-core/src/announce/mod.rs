@@ -230,8 +230,14 @@ impl Engine {
         tracing::debug!(%url, "announce GET");
 
         // Pauses and deletes wait for this one, so a silent tracker must not hold it open.
-        let timeout = (event == AnnounceEvent::Stopped).then_some(STOPPED_TIMEOUT);
-        let resp = match send_announce_get(&self.http, &url, &headers, timeout).await {
+        let cfg = self.config.load_full();
+        let timeout = if event == AnnounceEvent::Stopped {
+            STOPPED_TIMEOUT
+        } else {
+            cfg.http_tracker.request_timeout()
+        };
+        let redirects = cfg.http_tracker.redirect_limit();
+        let resp = match send_announce_get(&self.http, &url, &headers, timeout, redirects).await {
             Ok(r) => r,
             Err(e) => {
                 if let Some(e_ent) = self.torrents.get(&torrent_id) {
