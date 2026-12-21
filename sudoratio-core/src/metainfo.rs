@@ -41,9 +41,7 @@ struct InfoFile {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<MetainfoTorrent, SudoratioError> {
-    let top: Top = serde_bencode::from_bytes(bytes).map_err(|e| {
-        SudoratioError::PlaceholderBuild(format!("This is not a valid .torrent file: {e}"))
-    })?;
+    let top: Top = serde_bencode::from_bytes(bytes).map_err(invalid)?;
 
     let info_bytes = locate_info_dict_bytes(bytes).ok_or_else(|| {
         SudoratioError::PlaceholderBuild(
@@ -116,13 +114,23 @@ pub fn parse(bytes: &[u8]) -> Result<MetainfoTorrent, SudoratioError> {
     })
 }
 
+/// The decoder's own wording names Rust types, so it only goes to the log.
+fn invalid(e: serde_bencode::Error) -> SudoratioError {
+    use serde_bencode::Error;
+    tracing::warn!(error = %e, "invalid .torrent file");
+    let message = match e {
+        Error::EndOfStream => "This .torrent file is incomplete. Download it again",
+        Error::MissingField(f) if f.contains("pieces") => {
+            "This torrent has no v1 piece hashes. BitTorrent v2-only torrents are not supported"
+        }
+        _ => "This is not a .torrent file, or it is damaged. Download it again",
+    };
+    SudoratioError::PlaceholderBuild(message.into())
+}
+
 fn decode_value<T: serde::de::DeserializeOwned>(v: &Bv) -> Result<T, SudoratioError> {
-    let buf = serde_bencode::to_bytes(v).map_err(|e| {
-        SudoratioError::PlaceholderBuild(format!("This is not a valid .torrent file: {e}"))
-    })?;
-    serde_bencode::from_bytes(&buf).map_err(|e| {
-        SudoratioError::PlaceholderBuild(format!("This is not a valid .torrent file: {e}"))
-    })
+    let buf = serde_bencode::to_bytes(v).map_err(invalid)?;
+    serde_bencode::from_bytes(&buf).map_err(invalid)
 }
 
 /// Find the byte range of the top-level `info` dict in a bencoded `.torrent` file.
@@ -230,5 +238,19 @@ mod tests {
     fn rejects_zero_size() {
         let raw = build_torrent("empty", 0, 16, "http://t/announce");
         assert!(parse(&raw).is_err());
+    }
+
+    #[test]
+    fn invalid_files_get_plain_messages() {
+        for (raw, expected) in [
+            ("<html>", "not a .torrent file"),
+            ("d8:announce10:http://t/ae", "not a .torrent file"),
+            ("d4:info3:abce", "not a .torrent file"),
+            ("d4:infod6:lengthi32e", "incomplete"),
+            ("d4:infod4:name1:a12:piece lengthi16eee", "v2-only"),
+        ] {
+            let message = parse(raw.as_bytes()).unwrap_err().to_string();
+            assert!(message.contains(expected), "{raw}: {message}");
+        }
     }
 }

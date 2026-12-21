@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{get, post};
 use axum::Router;
@@ -46,7 +47,9 @@ fn api_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/clients/{client}/source", get(routes::profiles::source))
         .route(
             "/torrents",
-            get(routes::torrents::list).post(routes::torrents::add),
+            get(routes::torrents::list)
+                .post(routes::torrents::add)
+                .layer(DefaultBodyLimit::max(routes::torrents::MAX_UPLOAD_BYTES)),
         )
         .route("/torrents/pause", post(routes::torrents::pause))
         .route("/torrents/resume", post(routes::torrents::resume))

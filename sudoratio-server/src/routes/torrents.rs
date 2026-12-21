@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
+use axum::extract::multipart::MultipartError;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -219,6 +220,29 @@ pub async fn announces(
     Ok(Json(AnnouncesPage { items, total }))
 }
 
+/// Largest upload accepted by [`add`].
+pub const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+fn upload_error(e: MultipartError) -> ApiErrorResponse {
+    let status = e.status();
+    let (code, message) = if status == StatusCode::PAYLOAD_TOO_LARGE {
+        (
+            "upload_too_large",
+            format!(
+                "This file is too large. The limit is {} MB",
+                MAX_UPLOAD_BYTES / (1024 * 1024)
+            ),
+        )
+    } else {
+        (
+            "invalid_upload",
+            format!("Could not read the upload: {}", e.body_text()),
+        )
+    };
+    tracing::warn!(code, error = %e.body_text(), "upload rejected");
+    (status, Json(ApiErrorBody { code, message }))
+}
+
 pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Response {
     let mut file_bytes: Option<Bytes> = None;
     let mut download_before_seed = false;
@@ -229,22 +253,16 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
         let field = match multipart.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(e) => {
-                tracing::warn!(error = %e, "multipart parse error");
-                return StatusCode::BAD_REQUEST.into_response();
-            }
+            Err(e) => return upload_error(e).into_response(),
         };
         match field.name() {
             Some("file") => match field.bytes().await {
                 Ok(b) => file_bytes = Some(b),
-                Err(e) => {
-                    tracing::warn!(error = %e, "file read error");
-                    return StatusCode::BAD_REQUEST.into_response();
-                }
+                Err(e) => return upload_error(e).into_response(),
             },
             Some("download_before_seed") => match field.text().await {
                 Ok(t) => download_before_seed = matches!(t.as_str(), "true" | "1" | "on"),
-                Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+                Err(e) => return upload_error(e).into_response(),
             },
             Some("preset_id") => {
                 if let Ok(t) = field.text().await {
@@ -255,18 +273,19 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
             }
             Some("client") => match field.text().await {
                 Ok(t) => client = Some(t).filter(|t| !t.is_empty()),
-                Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+                Err(e) => return upload_error(e).into_response(),
             },
             _ => {}
         }
     }
 
-    let Some(bytes) = file_bytes else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let Some(bytes) = file_bytes.filter(|b| !b.is_empty()) else {
+        let body = ApiErrorBody {
+            code: "invalid_upload",
+            message: "The upload has no file, or the file is empty".into(),
+        };
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
     };
-    if bytes.is_empty() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
     let mut meta = match sudoratio_core::parse_metainfo(&bytes) {
         Ok(m) => m,
         Err(e) => return crate::error::api_error(e).into_response(),
@@ -281,5 +300,43 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
     {
         Ok(_id) => Json(serde_json::json!({ "info_hash": info_hash })).into_response(),
         Err(e) => crate::error::api_error(e).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::{FromRequest, Request};
+
+    async fn read_error(body: Vec<u8>) -> ApiErrorResponse {
+        let req = Request::builder()
+            .header("content-type", "multipart/form-data; boundary=x")
+            .body(Body::from(body))
+            .unwrap();
+        let mut form = Multipart::from_request(req, &()).await.unwrap();
+        upload_error(match form.next_field().await {
+            Ok(field) => field.unwrap().bytes().await.unwrap_err(),
+            Err(e) => e,
+        })
+    }
+
+    #[tokio::test]
+    async fn upload_errors_say_what_went_wrong() {
+        let mut body = b"--x\r\ncontent-disposition: form-data; name=\"file\"\r\n\r\n".to_vec();
+        body.extend_from_slice(b"cut off");
+        let (status, Json(err)) = read_error(body.clone()).await;
+        assert_eq!(
+            (status, err.code),
+            (StatusCode::BAD_REQUEST, "invalid_upload")
+        );
+
+        // Past axum's 2 MB default, which applies without a route limit.
+        body.resize(3 * 1024 * 1024, 0);
+        let (status, Json(err)) = read_error(body).await;
+        assert_eq!(
+            (status, err.code),
+            (StatusCode::PAYLOAD_TOO_LARGE, "upload_too_large")
+        );
     }
 }
