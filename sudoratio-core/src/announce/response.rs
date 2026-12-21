@@ -17,6 +17,8 @@ pub(crate) struct ParsedAnnounceOk {
     pub min_interval: Option<u32>,
     pub seeders: Option<u32>,
     pub leechers: Option<u32>,
+    /// It said how many completed the torrent.
+    pub has_downloads: bool,
     pub peers: Vec<SocketAddr>,
     pub tracker_id: Option<Vec<u8>>,
     pub trace_body: JValue,
@@ -154,6 +156,7 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
     let leechers = dict_get(&map, "incomplete")
         .and_then(as_int)
         .map(|i| i.max(0) as u32);
+    let has_downloads = dict_get(&map, "downloaded").and_then(as_int).is_some();
     let peers = extract_peers(&map);
     let tracker_id = match dict_get(&map, "tracker id") {
         Some(BValue::Bytes(b)) if !b.is_empty() => Some(b.clone()),
@@ -167,6 +170,7 @@ pub(crate) fn parse_tracker_announce(body: &[u8]) -> Result<ParsedAnnounceOk, Su
         min_interval,
         seeders,
         leechers,
+        has_downloads,
         peers,
         tracker_id,
         trace_body,

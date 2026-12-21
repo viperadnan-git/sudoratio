@@ -76,7 +76,8 @@ Peers connect on the `--peer-listen` port, which must be reachable through your 
 | [27](https://www.bittorrent.org/beps/bep_0027.html) | Private torrents | By design | Peers come only from trackers, for every torrent. |
 | [5](https://www.bittorrent.org/beps/bep_0005.html), [11](https://www.bittorrent.org/beps/bep_0011.html), [14](https://www.bittorrent.org/beps/bep_0014.html) | DHT, PEX, local discovery | No | |
 | [9](https://www.bittorrent.org/beps/bep_0009.html) | Magnet links and metadata | No | Needs a `.torrent` file. |
-| [15](https://www.bittorrent.org/beps/bep_0015.html), [48](https://www.bittorrent.org/beps/bep_0048.html) | UDP trackers, scrape | No | Swarm counts come from announce responses. |
+| [15](https://www.bittorrent.org/beps/bep_0015.html) | UDP trackers | No | |
+| [48](https://www.bittorrent.org/beps/bep_0048.html) | Scrape | HTTP(S) only | Sent by the Transmission profiles, when an announce response lacks the swarm counts. |
 | [29](https://www.bittorrent.org/beps/bep_0029.html), [52](https://www.bittorrent.org/beps/bep_0052.html) | uTP, BitTorrent v2 | No | v2-only torrents are rejected. |
 
 [Protocol behaviour](docs/protocol.md) covers announce timing, the bandwidth model, peer connections and known limitations.

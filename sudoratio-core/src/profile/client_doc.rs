@@ -38,6 +38,7 @@ pub struct VersionSettings {
     pub peer_id: PeerIdSettings,
     pub key: Option<KeySettings>,
     pub url_encoding: UrlEncodingSettings,
+    pub scrape: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -128,6 +129,7 @@ impl VersionSettings {
         fill(&mut self.numwant, &parent.numwant);
         fill(&mut self.numwant_on_stop, &parent.numwant_on_stop);
         fill(&mut self.headers, &parent.headers);
+        fill(&mut self.scrape, &parent.scrape);
         fill(&mut self.peer_id.random, &parent.peer_id.random);
         fill(&mut self.peer_id.renew, &parent.peer_id.renew);
         fill(
@@ -271,6 +273,7 @@ impl ClientDoc {
                     .hex
                     .ok_or_else(|| missing("url_encoding.hex"))?,
             },
+            scrape: s.scrape.unwrap_or(false),
         };
         try_query(&spec).map_err(|e| e.to_string())?;
         Ok(spec)

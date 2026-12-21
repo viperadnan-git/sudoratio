@@ -62,6 +62,8 @@ pub struct ClientProfileSpec {
     pub peer_id: PeerIdSpec,
     pub key: Option<KeySpec>,
     pub url_encoding: UrlEncoding,
+    /// Asks the tracker for swarm counts when its announce responses lack them.
+    pub scrape: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -13,6 +13,7 @@ headers = [
 peer_id = { prefix = "-TR4150-", random = "transmission_checksum", renew = "never" }
 key = { random = "hex8", case = "upper", renew = "never" }
 url_encoding = { unreserved = "-._~", hex = "upper" }
+scrape = true
 
 [version."4.1.1"]
 inherits = "4.1.5"

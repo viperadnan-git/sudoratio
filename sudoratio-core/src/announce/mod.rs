@@ -6,6 +6,7 @@ pub(crate) mod public_ip;
 pub(crate) mod query;
 pub(crate) mod request;
 pub(crate) mod response;
+pub(crate) mod scrape;
 pub mod trace;
 
 use std::sync::atomic::Ordering;
@@ -312,6 +313,12 @@ impl Engine {
                             s.last_leechers = Some(leechers);
                         }
                         s.note_leechers(p.leechers);
+                        if client.scrape && event != AnnounceEvent::Stopped {
+                            let has_counts =
+                                p.seeders.is_some() && p.leechers.is_some() && p.has_downloads;
+                            s.scrape
+                                .after_announce(unix_millis_now() / 1000, has_counts);
+                        }
                     });
                 }
                 let response = AnnounceResponseTrace {

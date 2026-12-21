@@ -180,6 +180,7 @@ mod tests {
                 unreserved: "-:".into(),
                 hex: Case::Lower,
             },
+            scrape: false,
         }
     }
 

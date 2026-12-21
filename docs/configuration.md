@@ -91,6 +91,7 @@ peer_id.prefix = "-MC1100-"
 | `key.keep_on_restart` | `true` keeps the key across server restarts; needs `renew = "never"`. Default `false`. |
 | `url_encoding.unreserved` | Characters sent as they are, besides letters and digits |
 | `url_encoding.hex` | Case of the percent-encoding: `upper` or `lower` |
+| `scrape` | `true` sends [scrape requests](protocol.md#scrape). Default `false`. |
 
 Query placeholders: `{infohash}`, `{peerid}`, `{port}`, `{uploaded}`, `{downloaded}`, `{left}`, `{event}`, `{numwant}`, `{key}`, `{trackerid}`, `{ip}`, `{ipv6}`.
 

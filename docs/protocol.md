@@ -9,6 +9,7 @@ For supported specifications, see [protocol coverage](../README.md#protocol-cove
 - [Torrent lifecycle](#torrent-lifecycle)
 - [Announce requests](#announce-requests)
 - [Announce timing](#announce-timing)
+- [Scrape](#scrape)
 - [Bandwidth model](#bandwidth-model)
 - [Peer connections](#peer-connections)
 - [Running an experiment](#running-an-experiment)
@@ -98,6 +99,17 @@ delay = max(interval, min interval) + random(0 … max_announce_jitter) seconds
 
 **Every `started` begins a new session**: the reported `uploaded` and `downloaded` start again from zero, as in real clients. The totals in the UI, the ratio and the stop rules keep counting across sessions.
 
+## Scrape
+
+Profiles with `scrape = true`, which are the Transmission ones, follow Transmission's rules:
+
+- An announce response with `complete`, `incomplete` and `downloaded` makes a scrape unnecessary for 30 minutes. Otherwise one is sent within 10 seconds, at most every 30 minutes or the tracker's `min_request_interval`.
+- Active torrents due at the same time on the same tracker share a request, up to 60.
+- A failed scrape is retried after 20 seconds, then 5, 15, 30, 60 and 120 minutes.
+- Trackers whose announce URL does not follow the [scrape convention](https://www.bittorrent.org/beps/bep_0048.html) are never scraped.
+
+The seeder and leecher counts it returns are used like those of an announce. Scrapes are not part of the announce history.
+
 ## Bandwidth model
 
 Totals come from a small random model, not from measured traffic.
@@ -109,7 +121,7 @@ Totals come from a small random model, not from measured traffic.
 | 3. Gate | Every tick | Sets upload to 0 without leechers, and download to 0 without seeders |
 | 4. Add | Every tick | Adds speed × tick length to the torrent's totals |
 
-Leecher and seeder counts come from the tracker's last response. A missing count is treated as zero.
+Leecher and seeder counts come from the tracker's last announce or scrape response. A missing count is treated as zero.
 
 **Starting point.** A torrent begins as a complete seeder (`left=0`, `downloaded=0`) unless you add it with `download_before_seed`.
 
@@ -207,6 +219,6 @@ Allow for these differences when you design an experiment or compare results wit
 | **Handshake** | Only the peer ID comes from the profile. The reserved bits are the same for every client. |
 | **TLS** | The handshake is that of the system's TLS library, not the named client. |
 | **HTTP** | HTTP/1.1 only. The HTTP library adds `Accept`, which libtorrent clients do not send. The recorded history leaves out `Host` and this `Accept`. |
-| **Scrape** | Never sent. Transmission sends it. |
+| **Scrape** | A failed scrape does not switch to another tracker, and scrapes are never made smaller for a tracker that refuses long URLs. Transmission does both. |
 | **Speeds** | Random within a range. Congestion, disk limits and individual peers are not modelled. |
 | **Timing** | Follows the tracker's interval plus jitter. A real client also announces in response to user and network activity. |

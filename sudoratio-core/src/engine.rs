@@ -956,6 +956,7 @@ impl Engine {
                 announced: false,
                 session_start: (0, 0),
                 tracker_key: None,
+                scrape: Default::default(),
                 tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(true)),
@@ -1410,6 +1411,7 @@ impl Engine {
                 announced: false,
                 session_start: (0, 0),
                 tracker_key: r.tracker_key,
+                scrape: Default::default(),
                 tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(false)),
@@ -1903,6 +1905,7 @@ peer_id.prefix = "-qB5990-"
         assert!(engine.pause_torrents(&[id]).await.is_empty());
         until("stopped", || {
             let mut requests = requests.lock();
+            // Transmission may scrape in between.
             requests.retain(|r| r.starts_with("GET /announce?"));
             requests.len() == 3
         })
@@ -2028,6 +2031,60 @@ peer_id.prefix = "-qB5990-"
             assert_ne!(ids[4], ids[0]);
             assert!(keys[..4].iter().all(|key| *key == keys[0]), "{keys:?}");
             assert_eq!(keys[4] == keys[0], keeps_key, "{profile}");
+        }
+    }
+
+    /// The request line is as captured from Transmission 4.1.5; the order of hashes varies.
+    #[tokio::test]
+    async fn transmission_scrapes_when_an_announce_lacks_the_counts() {
+        for (profile, body, scrapes) in [
+            ("transmission@4.1.5", "d8:intervali1800e5:peers0:e", true),
+            (
+                "transmission@4.1.5",
+                "d8:completei1e10:downloadedi1e10:incompletei1e8:intervali1800e5:peers0:e",
+                false,
+            ),
+            ("deluge@2.2.0", "d8:intervali1800e5:peers0:e", false),
+        ] {
+            let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+            pin(&engine, profile);
+            let (url, sent) = recording_tracker(body);
+            let ids = [add(&engine, 1, &url).await, add(&engine, 2, &url).await];
+            until("started", || {
+                let announced = |id| engine.export_torrent(id).unwrap().runtime.announce_count > 0;
+                ids.into_iter().all(announced)
+            })
+            .await;
+            let scraped = |hashes: usize| {
+                let sent = sent.lock();
+                let scrape = |r: &&String| {
+                    r.starts_with("GET /scrape") && r.matches("info_hash=").count() == hashes
+                };
+                sent.iter().find(scrape).cloned()
+            };
+            if scrapes {
+                // The scheduler's own tick may already have scraped the first one alone.
+                for id in ids {
+                    engine.torrents.get(&id).unwrap().with_state(|s| {
+                        s.scrape = Default::default();
+                        s.scrape.after_announce(0, false);
+                    });
+                }
+            }
+            engine.send_due_scrapes();
+            if !scrapes {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(scraped(1).or(scraped(2)), None, "{profile}");
+                continue;
+            }
+            until("scrape", || scraped(2).is_some()).await;
+            let line = format!(
+                "^GET /scrape\\?info_hash=({0})&info_hash=({0}) HTTP/1.1\r\nHost: [0-9.:]+\r\n\
+                 User-Agent: Transmission/4.1.5\r\nAccept: \\*/\\*\r\nAccept-Encoding: deflate, gzip\r\n\r\n$",
+                "(%01){20}|(%02){20}"
+            );
+            let raw = scraped(2).unwrap();
+            assert!(regex::Regex::new(&line).unwrap().is_match(&raw), "{raw}");
         }
     }
 

@@ -442,6 +442,8 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use crate::announce::scrape::ScrapeTimer;
+
 /// Identity (`name`, `info_hash`, `http_tracker_urls`, `size`, `download_first`) is immutable for
 /// the lifetime of the torrent. The high-frequency `uploaded` counter stays atomic because the
 /// bandwidth simulator increments it on every tick. Everything else lives behind a single
@@ -496,6 +498,7 @@ pub(crate) struct TorrentMutable {
     pub session_start: (u64, u64),
     /// The `key` of a client that keeps it across restarts.
     pub tracker_key: Option<String>,
+    pub scrape: ScrapeTimer,
     /// `tracker id` per announce URL. Lost on restart, like a real client's session.
     pub tracker_ids: HashMap<String, Vec<u8>>,
 }

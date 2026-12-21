@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::announce::scrape;
 use crate::state::Engine;
 use crate::torrent::{AnnounceEvent, AnnounceQueryOverrides, StopReason, TorrentId, TorrentState};
 
@@ -136,6 +137,9 @@ pub(crate) async fn run_loop(inner: Arc<Engine>) {
     let mut t_bw = tokio::time::interval(Duration::from_millis(bw_ms));
     t_bw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut t_save = tokio::time::interval(SAVE_INTERVAL);
+    let first_scrape = tokio::time::Instant::now() + scrape::until_next_tick();
+    let mut t_scrape = tokio::time::interval_at(first_scrape, scrape::TICK);
+    t_scrape.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         if inner.shutting_down.load(Ordering::SeqCst) {
             break;
@@ -171,6 +175,7 @@ pub(crate) async fn run_loop(inner: Arc<Engine>) {
                 inner.transfer_tick().await;
             }
             _ = t_save.tick() => inner.persist_dirty(),
+            _ = t_scrape.tick() => inner.send_due_scrapes(),
             _ = orchestrator_wait(&inner, next_deadline) => {}
         }
     }

@@ -1,0 +1,280 @@
+//! Scrape requests, timed and grouped as Transmission does (`announcer.cc`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rand::RngExt;
+use serde_bencode::value::Value as BValue;
+
+use super::headers::build_request_headers;
+use super::query::join_announce_url;
+use super::request::{request_error, send_announce_get};
+use super::unix_millis_now;
+use crate::error::SudoratioError;
+use crate::profile::codec::url_encode;
+use crate::state::Engine;
+use crate::torrent::{ClientProfileId, TorrentId};
+
+/// Due scrapes are sent on multiples of this, so that several torrents can share a request.
+pub(crate) const TICK: Duration = Duration::from_secs(10);
+const INTERVAL_SECS: u64 = 30 * 60;
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// shortcut: Transmission lowers this when a tracker says the URL is too long; add that if a
+/// tracker refuses 60.
+const MAX_HASHES: usize = 60;
+
+/// When a torrent is scraped next. All times are Unix seconds.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScrapeTimer {
+    due: Option<u64>,
+    last: Option<u64>,
+    /// What the tracker asked for, if it did.
+    min_interval: u64,
+    fails: u32,
+}
+
+impl ScrapeTimer {
+    /// `has_counts`: the response had everything that a scrape would tell.
+    pub(crate) fn after_announce(&mut self, now: u64, has_counts: bool) {
+        self.fails = 0;
+        if has_counts {
+            self.done(now);
+        } else if self.last.is_none_or(|last| last + self.interval() <= now) {
+            self.due = Some(now);
+        }
+    }
+
+    fn interval(&self) -> u64 {
+        self.min_interval.max(INTERVAL_SECS)
+    }
+
+    fn done(&mut self, now: u64) {
+        self.fails = 0;
+        self.last = Some(now);
+        self.due = Some(now + self.interval());
+    }
+
+    fn failed(&mut self, now: u64) {
+        self.fails = self.fails.saturating_add(1);
+        let minutes = match self.fails {
+            1 => {
+                self.due = Some(now + 20);
+                return;
+            }
+            2 => 5,
+            3 => 15,
+            4 => 30,
+            5 => 60,
+            _ => 120,
+        };
+        self.due = Some(now + minutes * 60 + rand::rng().random_range(0..60));
+    }
+
+    fn take_due(&mut self, now: u64) -> bool {
+        self.due.take_if(|due| *due <= now).is_some()
+    }
+}
+
+fn unix_secs_now() -> u64 {
+    unix_millis_now() / 1000
+}
+
+/// Time until the next multiple of [`TICK`].
+pub(crate) fn until_next_tick() -> Duration {
+    let tick = TICK.as_millis() as u64;
+    Duration::from_millis(tick - unix_millis_now() % tick)
+}
+
+/// BEP 48: only a URL whose last path part starts with `announce` has a scrape URL.
+fn scrape_url(announce_url: &str) -> Option<String> {
+    let (base, last) = announce_url.rsplit_once('/')?;
+    Some(format!("{base}/scrape{}", last.strip_prefix("announce")?))
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct ScrapeResponse {
+    min_interval: u64,
+    /// Seeders and leechers.
+    counts: HashMap<TorrentId, (Option<u32>, Option<u32>)>,
+}
+
+fn parse_scrape(body: &[u8]) -> Result<ScrapeResponse, SudoratioError> {
+    let invalid = |m: &str| SudoratioError::TrackerBencode(m.into());
+    let BValue::Dict(top) = serde_bencode::from_bytes(body).map_err(|e| invalid(&e.to_string()))?
+    else {
+        return Err(invalid("not a bencoded dictionary"));
+    };
+    if let Some(BValue::Bytes(reason)) = top.get(b"failure reason".as_slice()) {
+        let reason = String::from_utf8_lossy(reason).into_owned();
+        return Err(SudoratioError::TrackerFailure(reason));
+    }
+    let int = |dict: &HashMap<Vec<u8>, BValue>, key: &str| match dict.get(key.as_bytes()) {
+        Some(BValue::Int(n)) => u32::try_from(*n).ok(),
+        _ => None,
+    };
+    let mut out = ScrapeResponse::default();
+    if let Some(BValue::Dict(flags)) = top.get(b"flags".as_slice()) {
+        out.min_interval = int(flags, "min_request_interval").unwrap_or(0).into();
+    }
+    if let Some(BValue::Dict(files)) = top.get(b"files".as_slice()) {
+        for (hash, row) in files {
+            if let (Ok(hash), BValue::Dict(row)) = (hash.as_slice().try_into(), row) {
+                let counts = (int(row, "complete"), int(row, "incomplete"));
+                out.counts.insert(TorrentId(hash), counts);
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl Engine {
+    /// Send every scrape that is due, without waiting for the answers.
+    pub(crate) fn send_due_scrapes(self: &Arc<Self>) {
+        let now = unix_secs_now();
+        let mut due = Vec::new();
+        for e in self.torrents.iter() {
+            {
+                let mut s = e.state.lock();
+                if !s.state.is_active() || !s.scrape.take_due(now) {
+                    continue;
+                }
+            }
+            if let Some(url) = e.current_tracker().as_deref().and_then(scrape_url) {
+                due.push((*e.key(), url));
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let mut groups: HashMap<(String, ClientProfileId), Vec<TorrentId>> = HashMap::new();
+            for (tid, url) in due {
+                if let Some(profile) = engine.resolve_profile_for_torrent(tid).await {
+                    groups.entry((url, profile)).or_default().push(tid);
+                }
+            }
+            for ((url, profile), ids) in groups {
+                for ids in ids.chunks(MAX_HASHES) {
+                    let (engine, url) = (engine.clone(), url.clone());
+                    let (profile, ids) = (profile.clone(), ids.to_vec());
+                    tokio::spawn(async move { engine.scrape(&url, &profile, &ids).await });
+                }
+            }
+        });
+    }
+
+    async fn scrape(&self, url: &str, profile: &ClientProfileId, ids: &[TorrentId]) {
+        let _permit = match &self.announce_concurrency {
+            Some(sem) => sem.acquire().await.ok(),
+            None => None,
+        };
+        let result = match self.fetch_scrape(url, profile, ids).await {
+            Ok(Some(response)) => Ok(response),
+            // The client changed to one that doesn't scrape.
+            Ok(None) => return,
+            Err(e) => Err(e),
+        };
+        if let Err(error) = &result {
+            tracing::debug!(%error, torrents = ids.len(), "scrape failed");
+        }
+        let now = unix_secs_now();
+        for id in ids {
+            let Some(e) = self.torrents.get(id) else {
+                continue;
+            };
+            e.with_state(|s| match &result {
+                Ok(response) => {
+                    s.scrape.min_interval = response.min_interval;
+                    s.scrape.done(now);
+                    let (seeders, leechers) = response.counts.get(id).copied().unwrap_or_default();
+                    s.last_seeders = seeders.or(s.last_seeders);
+                    if leechers.is_some() {
+                        s.last_leechers = leechers;
+                        s.note_leechers(leechers);
+                    }
+                }
+                Err(_) => s.scrape.failed(now),
+            });
+        }
+    }
+
+    async fn fetch_scrape(
+        &self,
+        url: &str,
+        profile: &ClientProfileId,
+        ids: &[TorrentId],
+    ) -> Result<Option<ScrapeResponse>, SudoratioError> {
+        let Some(spec) = self.profiles.get(profile).map(|p| p.spec.clone()) else {
+            return Ok(None);
+        };
+        if !spec.scrape {
+            return Ok(None);
+        }
+        let hashes: Vec<String> = ids
+            .iter()
+            .map(|id| format!("info_hash={}", url_encode(&id.0, &spec.url_encoding)))
+            .collect();
+        let url = join_announce_url(url, &hashes.join("&"));
+        let headers = build_request_headers(&spec);
+        let redirects = self.config.load().http_tracker.redirect_limit();
+        let resp = send_announce_get(&self.http, &url, &headers, TIMEOUT, redirects).await?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            return Err(SudoratioError::AnnounceHttp(format!("HTTP {status}")));
+        }
+        let body = resp.bytes().await.map_err(|e| request_error(&e))?;
+        parse_scrape(&body).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrape_url_follows_the_convention() {
+        for (announce, scrape) in [
+            ("http://t/announce", Some("http://t/scrape")),
+            ("http://t/x/announce?key=1", Some("http://t/x/scrape?key=1")),
+            ("http://t/announce.php", Some("http://t/scrape.php")),
+            ("http://t/a", None),
+            ("http://t/announce/x", None),
+        ] {
+            assert_eq!(scrape_url(announce).as_deref(), scrape);
+        }
+    }
+
+    #[test]
+    fn timing_follows_transmission() {
+        let mut t = ScrapeTimer::default();
+        assert!(!t.take_due(1000));
+        // Only an announce without the counts is followed by a scrape, and only every 30 minutes.
+        t.after_announce(1000, false);
+        assert!(t.take_due(1000) && !t.take_due(1000));
+        t.done(1005);
+        t.after_announce(1100, false);
+        assert!(!t.take_due(2804) && t.take_due(2805));
+        t.after_announce(3000, true);
+        assert!(!t.take_due(4799) && t.take_due(4800));
+
+        t.failed(5000);
+        assert!(!t.take_due(5019) && t.take_due(5020));
+        t.failed(6000);
+        assert!(!t.take_due(6299) && t.take_due(6360));
+    }
+
+    #[test]
+    fn responses_are_parsed() {
+        let mut body = b"d5:filesd20:".to_vec();
+        body.extend([1; 20]);
+        body.extend(b"d8:completei3e10:downloadedi9e10:incompletei4eee");
+        body.extend(b"5:flagsd20:min_request_intervali3600eee");
+        let got = parse_scrape(&body).unwrap();
+        assert_eq!(got.min_interval, 3600);
+        assert_eq!(got.counts[&TorrentId([1; 20])], (Some(3), Some(4)));
+        assert!(parse_scrape(b"d14:failure reason2:noe").is_err());
+        assert!(parse_scrape(b"<html>").is_err());
+    }
+}
