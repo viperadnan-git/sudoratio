@@ -237,14 +237,8 @@ impl BandwidthDispatcher {
         self.recompute_with_torrent_rows(torrent_rows);
     }
 
-    /// Remove the torrent and recompute remaining-row totals.
-    pub fn unregister_torrent(
-        &self,
-        id: TorrentId,
-        torrent_rows: &DashMap<TorrentId, TorrentEntry>,
-    ) {
-        let _ = self.torrents.remove(&id);
-        self.recompute_with_torrent_rows(torrent_rows);
+    pub fn unregister_torrent(&self, id: TorrentId) {
+        self.torrents.remove(&id);
     }
 
     /// Per-announce hook: store swarm counts, resample the cap, recompute reported speeds.
@@ -296,6 +290,7 @@ impl BandwidthDispatcher {
             if delta > 0 {
                 if let Some(ent) = torrent_rows.get(&tid) {
                     ent.uploaded.fetch_add(delta, Ordering::Relaxed);
+                    ent.mark_dirty();
                 }
             }
         }

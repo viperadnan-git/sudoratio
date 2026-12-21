@@ -24,7 +24,7 @@ These are saved to `config.json` and can be changed with `PATCH /api/v1/config`.
 | `--bandwidth-tick-ms` | `SUDORATIO_BANDWIDTH_TICK_MS` | `5000` | How often simulated totals are updated |
 | `--max-concurrent-announces` | `SUDORATIO_MAX_CONCURRENT_ANNOUNCES` | `16` | Announces in flight at once; `0` means no limit. Scheduled announces are also limited to 3. |
 | `--http-tracker-connect-timeout-secs` | `SUDORATIO_HTTP_TRACKER_CONNECT_TIMEOUT_SECS` | library default | Tracker connection timeout |
-| `--http-tracker-request-timeout-secs` | `SUDORATIO_HTTP_TRACKER_REQUEST_TIMEOUT_SECS` | library default | Whole tracker request timeout |
+| `--http-tracker-request-timeout-secs` | `SUDORATIO_HTTP_TRACKER_REQUEST_TIMEOUT_SECS` | `60` | Whole tracker request timeout. A `stopped` announce always gets 10 seconds. |
 | `--http-tracker-max-idle-per-host` | `SUDORATIO_HTTP_TRACKER_MAX_IDLE_PER_HOST` | library default | Idle connections kept per tracker |
 | `--http-tracker-max-redirects` | `SUDORATIO_HTTP_TRACKER_MAX_REDIRECTS` | library default | Redirects followed |
 | `--http-tcp-keepalive-secs` | `SUDORATIO_HTTP_TCP_KEEPALIVE_SECS` | library default | TCP keepalive |

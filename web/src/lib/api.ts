@@ -81,3 +81,6 @@ export async function api<T = unknown>(
   }
   return parsed as T;
 }
+
+export const errorMessage = (e: unknown, fallback: string) =>
+  e instanceof Error ? e.message : fallback;

@@ -19,22 +19,14 @@ export function TorrentStatusBadge({ t }: { t: Torrent }) {
     <Badge variant="outline">
       <span
         aria-hidden="true"
-        className={cn("size-2 rounded-full", DOT[tone])}
+        className={cn("size-2 rounded-full bg-current", TONE[tone])}
       />
       {label}
     </Badge>
   );
 }
 
-const DOT: Record<Tone, string> = {
-  success: "bg-success",
-  signal: "bg-signal",
-  secondary: "bg-muted-foreground",
-  warn: "bg-warn",
-  destructive: "bg-destructive",
-};
-
-const TILE: Record<Tone, string> = {
+export const TONE: Record<Tone, string> = {
   success: "text-success",
   signal: "text-signal",
   secondary: "text-muted-foreground",
@@ -50,7 +42,7 @@ export function TorrentStatusIcon({ t }: { t: Torrent }) {
       aria-hidden="true"
       className={cn(
         "raised grid size-10 shrink-0 place-items-center rounded-xl",
-        TILE[tone],
+        TONE[tone],
       )}
     >
       <Icon className="size-4.5" strokeWidth={2.25} />
@@ -71,7 +63,7 @@ export function describe(t: Torrent): {
     case "queued":
       return {
         tone: "secondary",
-        label: `Queued, ${t.queue_position + 1}`,
+        label: `Queued #${t.queue_position + 1}`,
         Icon: Clock,
       };
     case "stopped":

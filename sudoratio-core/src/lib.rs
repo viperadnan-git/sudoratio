@@ -28,6 +28,7 @@ pub mod torrent;
 pub use bandwidth::SwarmSpeedDerivation;
 pub use config::{EngineConfig, HttpTrackerConfig};
 pub use config_io::{ConfigResponse, ConfigUpdate};
+pub use engine::TorrentFailure;
 pub use error::{ApiErrorBody, SudoratioError};
 pub use metainfo::parse as parse_metainfo;
 pub use preset::{
@@ -37,9 +38,9 @@ pub use preset::{
 pub use profile::{parse_client_doc, ClientDoc};
 pub use state::Engine;
 pub use torrent::{
-    AnnounceEvent, AnnounceHttpHeader, AnnounceOutcome, AnnounceQueryOverrides,
-    AnnounceRequestParams, AnnounceRequestTrace, AnnounceResponseTrace, AnnounceTrace,
-    ClientProfileId, ClientProfileSummary, HealthStatus, MetainfoTorrent, SeedingStatus,
-    StopReason, Torrent, TorrentId, TorrentRuntime, TorrentState, TrackersHttp, TransferPhase,
-    TransferStats,
+    AnnounceEvent, AnnounceHttpHeader, AnnounceQueryOverrides, AnnounceRequestParams,
+    AnnounceRequestTrace, AnnounceResponseTrace, AnnounceTrace, ClientProfileId,
+    ClientProfileSummary, HealthStatus, MetainfoTorrent, SeedingStatus, StopReason, StoredAnnounce,
+    Torrent, TorrentId, TorrentQuery, TorrentRuntime, TorrentSort, TorrentState,
+    TorrentStatusFilter, TrackersHttp, TransferPhase, TransferStats,
 };

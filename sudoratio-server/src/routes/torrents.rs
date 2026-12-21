@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -7,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use sudoratio_core::{
-    AnnounceEvent, AnnounceOutcome, AnnounceQueryOverrides, MetainfoTorrent, SudoratioError,
-    TorrentId,
+    AnnounceEvent, AnnounceQueryOverrides, ApiErrorBody, MetainfoTorrent, SudoratioError,
+    TorrentFailure, TorrentId, TorrentQuery,
 };
 
 use crate::error::{api_error, ApiErrorResponse};
@@ -18,13 +19,6 @@ fn resolve(s: &AppState, info_hash: &str) -> Result<TorrentId, ApiErrorResponse>
     s.core
         .torrent_id_by_info_hash(info_hash)
         .ok_or_else(|| api_error(SudoratioError::TorrentNotFound))
-}
-
-#[derive(Deserialize)]
-pub struct ListQuery {
-    pub offset: Option<usize>,
-    pub limit: Option<usize>,
-    pub preset_id: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -37,19 +31,14 @@ pub struct TorrentsPage {
 
 pub async fn list(
     State(s): State<Arc<AppState>>,
-    Query(q): Query<ListQuery>,
+    Query(q): Query<TorrentQuery>,
 ) -> Json<TorrentsPage> {
-    let offset = q.offset.unwrap_or(0);
-    let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let (items, total) = s
-        .core
-        .list_torrents_paginated(q.preset_id.as_deref(), offset, limit)
-        .await;
+    let (items, total) = s.core.list_torrents_paginated(&q);
     Json(TorrentsPage {
         items,
         total,
-        offset,
-        limit,
+        offset: q.offset,
+        limit: q.limit,
     })
 }
 
@@ -89,52 +78,111 @@ pub async fn patch(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Torrents an action names. A single one is a list of one.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct Targets(BTreeSet<TorrentId>);
+
+impl Targets {
+    fn ids(self) -> Vec<TorrentId> {
+        self.0.into_iter().collect()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ActionBody {
+    pub info_hashes: Targets,
+}
+
+#[derive(serde::Serialize)]
+pub struct ActionResult {
+    pub failed: Vec<ActionFailure>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ActionFailure {
+    pub info_hash: TorrentId,
+    #[serde(flatten)]
+    pub error: ApiErrorBody,
+}
+
+fn action_result(failed: Vec<TorrentFailure>) -> Json<ActionResult> {
+    let failed = failed
+        .into_iter()
+        .map(|(info_hash, e)| ActionFailure {
+            info_hash,
+            error: e.to_api_body(),
+        })
+        .collect();
+    Json(ActionResult { failed })
+}
+
 pub async fn pause(
     State(s): State<Arc<AppState>>,
-    Path(info_hash): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
-    let id = resolve(&s, &info_hash)?;
-    s.core.pause_torrent(id).await.map_err(api_error)?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Json(body): Json<ActionBody>,
+) -> Json<ActionResult> {
+    action_result(s.core.pause_torrents(&body.info_hashes.ids()).await)
 }
 
 pub async fn resume(
     State(s): State<Arc<AppState>>,
-    Path(info_hash): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
-    let id = resolve(&s, &info_hash)?;
-    s.core.resume_torrent(id).await.map_err(api_error)?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Json(body): Json<ActionBody>,
+) -> Json<ActionResult> {
+    action_result(s.core.resume_torrents(&body.info_hashes.ids()).await)
 }
 
 pub async fn delete(
     State(s): State<Arc<AppState>>,
-    Path(info_hash): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
-    let id = resolve(&s, &info_hash)?;
-    s.core.remove_torrent(id).await.map_err(api_error)?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Json(body): Json<ActionBody>,
+) -> Json<ActionResult> {
+    action_result(s.core.remove_torrents(&body.info_hashes.ids()).await)
 }
 
 #[derive(Deserialize)]
 pub struct AnnounceBody {
+    pub info_hashes: Targets,
     pub event: AnnounceEvent,
     #[serde(default)]
     pub overrides: AnnounceQueryOverrides,
 }
 
+pub async fn announce(
+    State(s): State<Arc<AppState>>,
+    Json(body): Json<AnnounceBody>,
+) -> Json<ActionResult> {
+    let ids = body.info_hashes.ids();
+    let failed = s
+        .core
+        .announce_torrents(&ids, body.event, body.overrides)
+        .await;
+    action_result(failed)
+}
+
+#[derive(Deserialize)]
+pub struct AssignPresetBody {
+    pub info_hashes: Targets,
+    pub preset_id: String,
+}
+
+pub async fn assign_preset(
+    State(s): State<Arc<AppState>>,
+    Json(body): Json<AssignPresetBody>,
+) -> Json<ActionResult> {
+    let ids = body.info_hashes.ids();
+    action_result(s.core.move_torrents_to_preset(&ids, &body.preset_id).await)
+}
+
 #[derive(Deserialize)]
 pub struct AnnouncesQuery {
     pub limit: Option<usize>,
-    pub offset: Option<usize>,
+    pub before: Option<i64>,
+    pub after: Option<i64>,
 }
 
 #[derive(serde::Serialize)]
 pub struct AnnouncesPage {
-    pub items: Vec<sudoratio_core::AnnounceTrace>,
+    pub items: Vec<sudoratio_core::StoredAnnounce>,
     pub total: usize,
-    pub limit: usize,
-    pub offset: usize,
 }
 
 pub async fn announces(
@@ -144,52 +192,14 @@ pub async fn announces(
 ) -> Result<Json<AnnouncesPage>, ApiErrorResponse> {
     let _id = resolve(&s, &info_hash)?;
     let limit = q.limit.unwrap_or(50).min(200);
-    let offset = q.offset.unwrap_or(0);
     let core = s.core.clone();
     let hash = info_hash.clone();
     let (items, total) =
-        tokio::task::spawn_blocking(move || core.read_announces(&hash, limit, offset))
+        tokio::task::spawn_blocking(move || core.read_announces(&hash, limit, q.before, q.after))
             .await
             .map_err(|e| api_error(SudoratioError::Io(e.to_string())))?
             .map_err(|e| api_error(SudoratioError::Io(e.to_string())))?;
-    Ok(Json(AnnouncesPage {
-        items,
-        total,
-        limit,
-        offset,
-    }))
-}
-
-pub async fn announce(
-    State(s): State<Arc<AppState>>,
-    Path(info_hash): Path<String>,
-    Json(body): Json<AnnounceBody>,
-) -> Result<Json<AnnounceOutcome>, ApiErrorResponse> {
-    let id = resolve(&s, &info_hash)?;
-    let out = s
-        .core
-        .announce_torrent_with_overrides(id, body.event, body.overrides)
-        .await
-        .map_err(api_error)?;
-    Ok(Json(out))
-}
-
-#[derive(Deserialize)]
-pub struct AssignPresetBody {
-    pub preset_id: String,
-}
-
-pub async fn assign_preset(
-    State(s): State<Arc<AppState>>,
-    Path(info_hash): Path<String>,
-    Json(body): Json<AssignPresetBody>,
-) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
-    let id = resolve(&s, &info_hash)?;
-    s.core
-        .move_torrent_to_preset(id, &body.preset_id)
-        .await
-        .map_err(api_error)?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(AnnouncesPage { items, total }))
 }
 
 fn parse_metainfo(bytes: &[u8]) -> anyhow::Result<MetainfoTorrent> {

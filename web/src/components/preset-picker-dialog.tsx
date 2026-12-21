@@ -17,9 +17,9 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item";
+import { effectiveClient } from "@/lib/clients";
 import { fmtSpeed } from "@/lib/format";
 import { usePresets, useProfiles } from "@/lib/queries";
-import type { Preset } from "@/lib/types";
 
 export function PresetPickerDialog({
   open,
@@ -44,14 +44,8 @@ export function PresetPickerDialog({
   const { data: profiles } = useProfiles();
   const items = presets ?? [];
 
-  const activeDefaultId = profiles?.find((p) => p.active)?.id ?? null;
-  const resolveProfile = (p: Preset): string | null =>
-    profiles?.find((c) => c.id === p.policy.client_profile_id)?.id ??
-    activeDefaultId;
-  const currentPreset = selectedId
-    ? ((presets ?? []).find((p) => p.id === selectedId) ?? null)
-    : null;
-  const currentProfile = currentPreset ? resolveProfile(currentPreset) : null;
+  const currentPreset = items.find((p) => p.id === selectedId);
+  const currentClient = effectiveClient(currentPreset, profiles);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -72,7 +66,7 @@ export function PresetPickerDialog({
             const mismatch =
               enforceClientMatch &&
               currentPreset != null &&
-              resolveProfile(p) !== currentProfile;
+              effectiveClient(p, profiles)?.id !== currentClient?.id;
             return (
               <Item
                 key={p.id}
@@ -98,7 +92,7 @@ export function PresetPickerDialog({
                     <ItemDescription>
                       {mismatch
                         ? "Uses a different client. Delete and re-add the torrent to switch."
-                        : `${fmtSpeed(p.policy.min_upload_speed * 1000)} to ${fmtSpeed(p.policy.max_upload_speed * 1000)} up, ${p.policy.max_active_torrents} ${p.policy.max_active_torrents === 1 ? "slot" : "slots"}`}
+                        : `${fmtSpeed(p.policy.min_upload_speed * 1000)} – ${fmtSpeed(p.policy.max_upload_speed * 1000)}, ${p.policy.max_active_torrents} ${p.policy.max_active_torrents === 1 ? "slot" : "slots"}`}
                     </ItemDescription>
                   </ItemContent>
                   {mismatch ? (

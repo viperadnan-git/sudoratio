@@ -45,6 +45,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun run tsc --noEmit
+      - run: bun run test
       - run: bun run build
 
   # Pull requests only build. Main also publishes the `main` tag and fills the layer cache that

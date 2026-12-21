@@ -74,15 +74,11 @@ export const PresetPolicyFields = withFieldGroup({
           {(policy) => <AggregateCeiling policy={policy} />}
         </group.Subscribe>
 
-        <Section
-          className="lg:col-span-2"
-          title="Identity"
-          description="The client trackers see for torrents in this preset."
-        >
+        <Card bleed className="py-0 lg:col-span-2">
           <group.AppField name="client_profile_id">
             {(field) => <field.ClientProfileField />}
           </group.AppField>
-        </Section>
+        </Card>
 
         <Section
           title="Limits"
@@ -153,19 +149,17 @@ export const PresetPolicyFields = withFieldGroup({
   },
 });
 
-function Section({
+export function Section({
   title,
   description,
-  className,
   children,
 }: {
   title: string;
   description: string;
-  className?: string;
   children: React.ReactNode;
 }) {
   return (
-    <Card bleed className={className}>
+    <Card bleed>
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
@@ -191,9 +185,7 @@ function RangeRow({
         <div className="mt-0.5 text-xs text-muted-foreground">KB/s</div>
       </div>
       <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-        {min}
-        to
-        {max}
+        {min}–{max}
       </div>
     </div>
   );
@@ -228,9 +220,10 @@ function fmtMbps(mbps: number): string {
 }
 
 function AggregateCeiling({ policy }: { policy: PresetPolicy }) {
-  const aggKBps =
-    Math.max(0, policy.max_upload_speed) *
-    Math.max(0, policy.max_active_torrents);
+  // Both are NaN while their field is empty.
+  const speed = Math.max(0, policy.max_upload_speed || 0);
+  const slots = Math.max(0, policy.max_active_torrents || 0);
+  const aggKBps = speed * slots;
   const mbps = (aggKBps * 8) / 1000;
 
   const { fill, badge, verdict } =
@@ -262,16 +255,14 @@ function AggregateCeiling({ policy }: { policy: PresetPolicy }) {
         </CardAction>
       </CardHeader>
       <CardContent>
-        <div className="text-4xl leading-none tracking-tight tabular-nums">
+        <div className="text-3xl leading-none tracking-tight tabular-nums">
           {fmtMbps(mbps)}{" "}
-          <span className="text-lg text-muted-foreground">
+          <span className="text-base text-muted-foreground">
             {mbps >= 1000 ? "Gbps" : "Mbps"}
           </span>
         </div>
         <p className="mt-2 text-muted-foreground tabular-nums">
-          {policy.max_active_torrents} ×{" "}
-          {fmtSpeed(policy.max_upload_speed * 1000)}, {fmtSpeed(aggKBps * 1000)}{" "}
-          in total
+          {slots} × {fmtSpeed(speed * 1000)} = {fmtSpeed(aggKBps * 1000)}
         </p>
         <Progress
           className="mt-5 h-5"

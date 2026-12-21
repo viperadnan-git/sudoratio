@@ -2,15 +2,15 @@ import { Clock } from "lucide-react";
 
 import { Progress } from "@/components/ui/progress";
 import { useNow } from "@/hooks/use-now";
-import { fmtDuration } from "@/lib/format";
+import { fmtDuration, isActive } from "@/lib/format";
 import type { Torrent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SOON_MS = 60_000;
 
 /** When the next announce is due in Unix ms, or Infinity if none is scheduled. */
-export function nextAnnounceMs(t: Torrent): number {
-  if (t.state !== "downloading" && t.state !== "seeding") return Infinity;
+function nextAnnounceMs(t: Torrent): number {
+  if (!isActive(t)) return Infinity;
   if (!t.last_announced_at || !t.announce_interval) return Infinity;
   return t.last_announced_at + t.announce_interval * 1000;
 }
@@ -25,10 +25,31 @@ export function NextAnnounce({
   bar?: boolean;
   className?: string;
 }) {
-  const left = nextAnnounceMs(t) - useNow();
-  if (!Number.isFinite(left)) {
+  const due = nextAnnounceMs(t);
+  if (!Number.isFinite(due)) {
     return bar ? <span className="text-muted-foreground">—</span> : null;
   }
+  return (
+    <Countdown
+      due={due}
+      interval={bar ? t.announce_interval : null}
+      className={className}
+    />
+  );
+}
+
+/** Separate, so only torrents with a scheduled announce tick every second. */
+function Countdown({
+  due,
+  interval,
+  className,
+}: {
+  due: number;
+  /** Seconds. Set to show the bar. */
+  interval?: number | null;
+  className?: string;
+}) {
+  const left = due - useNow();
   const soon = left <= SOON_MS;
   return (
     <span
@@ -50,14 +71,11 @@ export function NextAnnounce({
           {left <= 0 ? "Now" : fmtDuration(left / 1000)}
         </span>
       </span>
-      {bar && (
+      {interval && (
         <Progress
           aria-hidden="true"
           className="h-1.5 w-16"
-          value={Math.min(
-            100,
-            Math.max(0, 100 - left / ((t.announce_interval ?? 1) * 10)),
-          )}
+          value={Math.min(100, Math.max(0, 100 - left / (interval * 10)))}
           indicatorClassName="bg-foreground/70"
         />
       )}

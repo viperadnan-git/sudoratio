@@ -3,16 +3,8 @@
 import { ChipStrip, NewChip, PresetChip } from "@/components/preset-chip";
 import { usePresetSelection } from "@/lib/preset-context";
 import { usePresets } from "@/lib/queries";
-import type { Preset } from "@/lib/types";
 
-export function PresetChipStrip({
-  totals,
-  onCreate,
-}: {
-  /** Optional torrent count per preset id (key "all" → grand total). */
-  totals?: Record<string, number>;
-  onCreate?: () => void;
-}) {
+export function PresetChipStrip({ onCreate }: { onCreate: () => void }) {
   const { activeId, setActive } = usePresetSelection();
   const { data: presets } = usePresets();
 
@@ -26,19 +18,22 @@ export function PresetChipStrip({
         value="all"
         active={activeId === "all"}
         label="All"
-        count={totals?.all}
+        count={(presets ?? []).reduce(
+          (sum, p) => sum + p.rollup.torrent_count,
+          0,
+        )}
       />
-      {(presets ?? []).map((p: Preset) => (
+      {(presets ?? []).map((p) => (
         <PresetChip
           key={p.id}
           value={p.id}
           active={activeId === p.id}
           color={p.color}
           label={p.name}
-          count={totals?.[p.id]}
+          count={p.rollup.torrent_count}
         />
       ))}
-      {onCreate && <NewChip onClick={onCreate} />}
+      <NewChip onClick={onCreate} />
     </ChipStrip>
   );
 }

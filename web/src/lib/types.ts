@@ -37,6 +37,8 @@ export interface AnnounceResponseTrace {
 }
 
 export interface AnnounceTrace {
+  /** Position in the torrent's history; never changes. */
+  seq: number;
   tracker_index: number;
   event: AnnounceEvent;
   announced_at: number;
@@ -50,8 +52,6 @@ export interface AnnounceTrace {
 export interface AnnouncesPage {
   items: AnnounceTrace[];
   total: number;
-  limit: number;
-  offset: number;
 }
 
 export interface Torrent {
@@ -71,6 +71,8 @@ export interface Torrent {
   reason?: StopReason | null;
   download_before_seed: boolean;
   trackers: TrackersHttp;
+  /** The one the next announce goes to. */
+  current_tracker?: string | null;
   announce_interval?: number | null;
   min_announce_interval?: number | null;
   last_announced_at?: number | null;
@@ -83,6 +85,10 @@ export interface TorrentsPage {
   total: number;
   offset: number;
   limit: number;
+}
+
+export interface TorrentActionResult {
+  failed: { info_hash: string; code: string; message: string }[];
 }
 
 export interface ClientProfileSummary {
@@ -100,8 +106,17 @@ export interface SeedingStatus {
   download_speed: number;
   max_active_torrents: number;
   active_torrents: number;
+  downloading_torrents: number;
   waiting_torrents: number;
   tracked_metainfo_torrents: number;
+  attention_torrents: number;
+  uploaded: number;
+  size: number;
+  left: number;
+  /** Absent when there is nothing to wait for, null when stalled. */
+  next_target_secs?: number | null;
+  first_done_secs?: number | null;
+  all_done_secs?: number | null;
 }
 
 export interface SystemUsage {

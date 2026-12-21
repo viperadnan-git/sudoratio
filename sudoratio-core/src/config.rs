@@ -2,9 +2,13 @@
 
 use std::time::Duration;
 
+/// reqwest has no request timeout of its own, and a few silent trackers would block all announces.
+const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 60;
+
 #[derive(Debug, Clone, Default)]
 pub struct HttpTrackerConfig {
     pub connect_timeout_secs: Option<u64>,
+    /// `None` means 60 seconds.
     pub request_timeout_secs: Option<u64>,
     pub max_idle_per_host: Option<usize>,
     pub max_redirects: Option<usize>,
@@ -14,12 +18,14 @@ pub struct HttpTrackerConfig {
 
 impl HttpTrackerConfig {
     pub(crate) fn build_reqwest_client(&self) -> reqwest::Client {
-        let mut b = reqwest::Client::builder().tcp_nodelay(true);
+        let request_timeout = self
+            .request_timeout_secs
+            .unwrap_or(DEFAULT_REQUEST_TIMEOUT_SECS);
+        let mut b = reqwest::Client::builder()
+            .tcp_nodelay(true)
+            .timeout(Duration::from_secs(request_timeout.max(1)));
         if let Some(secs) = self.connect_timeout_secs {
             b = b.connect_timeout(Duration::from_secs(secs.max(1)));
-        }
-        if let Some(secs) = self.request_timeout_secs {
-            b = b.timeout(Duration::from_secs(secs.max(1)));
         }
         if let Some(n) = self.max_idle_per_host {
             b = b.pool_max_idle_per_host(n.max(1));

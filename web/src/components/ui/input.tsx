@@ -23,7 +23,7 @@ function Input({
       data-slot="input"
       onWheel={handleWheel}
       className={cn(
-        "h-10 w-full min-w-0 rounded-lg border border-border bg-muted px-3 text-base text-foreground tabular-nums transition-colors placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive md:text-sm",
+        "h-10 w-full min-w-0 rounded-lg border border-border bg-muted px-3 text-base text-foreground tabular-nums transition-colors placeholder:text-muted-foreground disabled:cursor-not-allowed [&::-webkit-search-cancel-button]:cursor-pointer disabled:opacity-50 aria-invalid:border-destructive md:text-sm",
         className,
       )}
       {...props}

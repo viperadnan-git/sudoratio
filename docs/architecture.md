@@ -24,7 +24,7 @@ web (React)  ──HTTP──▶  sudoratio-server (axum)  ──▶  sudoratio-
 | `preset` | Per-group policy |
 | `persistence`, `config_io`, `profile_store` | Storage |
 
-`Engine` is one shared struct, defined in `state.rs`. Its methods are spread over `impl Engine` blocks in `engine.rs` (the public API), `state.rs` and `announce/mod.rs`. State lives in memory, and the methods that change it write it through to SQLite.
+`Engine` is one shared struct, defined in `state.rs`. Its methods are spread over `impl Engine` blocks in `engine.rs` (the public API), `state.rs` and `announce/mod.rs`. State lives in memory, and the methods that change it write it through to SQLite, on one writer thread that keeps the order. Counters are saved every minute and at shutdown, so a crash loses at most a minute of them.
 
 `Engine::new(config, None)` gives an in-memory engine with the bundled profiles, which suits tests. `Engine::new_in_memory` skips the profiles.
 

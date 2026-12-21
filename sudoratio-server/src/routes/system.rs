@@ -9,9 +9,8 @@ use crate::state::AppState;
 use crate::system::SystemUsage;
 
 pub async fn system(State(s): State<Arc<AppState>>) -> Result<Json<SystemUsage>, ApiErrorResponse> {
-    let monitor = s.system.clone();
     // statvfs can stall on network mounts.
-    let usage = tokio::task::spawn_blocking(move || monitor.usage())
+    let usage = tokio::task::spawn_blocking(move || s.system.usage())
         .await
         .map_err(|e| api_error(SudoratioError::Io(e.to_string())))?;
     Ok(Json(usage))

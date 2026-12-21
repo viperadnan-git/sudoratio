@@ -1,14 +1,13 @@
 import {
+  ListChecks,
   MoreHorizontal,
-  MoveRight,
   Pause,
   Play,
   Radio,
+  Tag,
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { toast } from "sonner";
-
 import { PresetPickerDialog } from "@/components/preset-picker-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,96 +33,84 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useLast } from "@/hooks/use-last";
-import {
-  useAnnounceTorrent,
-  useAssignTorrentPreset,
-  useDeleteTorrent,
-  usePauseTorrent,
-  useResumeTorrent,
-} from "@/lib/queries";
+import { isActive } from "@/lib/format";
+import { useReportedAction } from "@/lib/torrent-action";
 import type { Torrent } from "@/lib/types";
 
 type ConfirmKind = "announce" | "delete";
 type DialogKind = ConfirmKind | "preset";
 
-async function report(request: Promise<unknown>, done: string) {
-  try {
-    await request;
-    toast.success(done);
-  } catch (e) {
-    toast.error(e instanceof Error ? e.message : "Request failed");
-  }
-}
-
-/** The dialogs behind a torrent's menus. Mounted on first use, so long lists stay cheap. */
-export function useTorrentDialog(t: Torrent) {
-  const [open, setDialog] = useState<DialogKind | null>(null);
-  const kind = useLast(open);
+/**
+ * The dialogs behind the torrent menus. Mounted on first use, so long lists stay cheap.
+ * A dialog acts on the torrents it opened with, whatever the live list does meanwhile.
+ */
+export function useTorrentDialog(torrents: Torrent[]) {
+  const [open, setOpen] = useState<{
+    kind: DialogKind;
+    torrents: Torrent[];
+  } | null>(null);
+  const shown = useLast(open);
   return {
-    setDialog,
-    dialog: kind && (
+    setDialog: (kind: DialogKind) => setOpen({ kind, torrents }),
+    dialog: shown && (
       <TorrentDialog
-        t={t}
-        kind={kind}
+        {...shown}
         open={open !== null}
-        onClose={() => setDialog(null)}
+        onClose={() => setOpen(null)}
       />
     ),
   };
 }
 
 function TorrentDialog({
-  t,
+  torrents,
   kind,
   open,
   onClose,
 }: {
-  t: Torrent;
+  torrents: Torrent[];
   kind: DialogKind;
   open: boolean;
   onClose: () => void;
 }) {
-  const del = useDeleteTorrent();
-  const announce = useAnnounceTorrent();
-  const assign = useAssignTorrentPreset();
-  const infoHash = t.info_hash;
-  if (!infoHash) return null;
+  const { run, isPending } = useReportedAction();
 
   if (kind === "preset") {
+    const presetIds = new Set(torrents.map((t) => t.preset_id));
+    const presetId = presetIds.size === 1 ? [...presetIds][0] : null;
     return (
       <PresetPickerDialog
         open={open}
         onOpenChange={(v) => !v && onClose()}
-        selectedId={t.preset_id}
+        selectedId={presetId}
         enforceClientMatch
-        onSelect={async (presetId) => {
-          if (presetId !== t.preset_id) {
-            await report(
-              assign.mutateAsync({ infoHash, presetId }),
-              "Preset changed",
-            );
-          }
+        onSelect={async (id) => {
+          if (id !== presetId) await run("preset", torrents, { preset_id: id });
           onClose();
         }}
         title="Change preset"
-        description={t.name}
+        description={
+          torrents.length === 1
+            ? torrents[0].name
+            : `${torrents.length} torrents`
+        }
       />
     );
   }
+  const targets = kind === "announce" ? torrents.filter(isActive) : torrents;
   return (
     <ConfirmDialog
       kind={kind}
       open={open}
-      torrentName={t.name}
-      pending={del.isPending || announce.isPending}
+      torrents={targets}
+      pending={isPending}
       onCancel={onClose}
       onConfirm={async () => {
-        await (kind === "delete"
-          ? report(del.mutateAsync(infoHash), "Deleted")
-          : report(
-              announce.mutateAsync({ infoHash, event: "none" }),
-              "Announce sent",
-            ));
+        await run(
+          kind,
+          targets,
+          kind === "announce" ? { event: "none" } : undefined,
+        );
         onClose();
       }}
     />
@@ -133,46 +120,49 @@ function TorrentDialog({
 interface MenuProps {
   t: Torrent;
   onDialog: (kind: DialogKind) => void;
+  /** Starts selecting several. Left out where there is no list. */
+  onSelect?: (id: string) => void;
 }
 
 /** Entries shared by the button menu and the right-click menu. */
 function MenuItems({
   t,
   onDialog,
+  onSelect,
   Item,
   Separator,
 }: MenuProps & {
   Item: typeof DropdownMenuItem | typeof ContextMenuItem;
   Separator: typeof DropdownMenuSeparator | typeof ContextMenuSeparator;
 }) {
-  const pause = usePauseTorrent();
-  const resume = useResumeTorrent();
-  const infoHash = t.info_hash;
-  if (!infoHash) return null;
+  const { run } = useReportedAction();
   return (
     <>
       {t.state === "stopped" ? (
-        <Item onSelect={() => report(resume.mutateAsync(infoHash), "Resumed")}>
+        <Item onSelect={() => run("resume", [t])}>
           <Play />
           Resume
         </Item>
       ) : (
-        <Item onSelect={() => report(pause.mutateAsync(infoHash), "Paused")}>
+        <Item onSelect={() => run("pause", [t])}>
           <Pause />
           Pause
         </Item>
       )}
-      <Item
-        disabled={t.state !== "downloading" && t.state !== "seeding"}
-        onSelect={() => onDialog("announce")}
-      >
+      <Item disabled={!isActive(t)} onSelect={() => onDialog("announce")}>
         <Radio />
         Announce now
       </Item>
       <Item onSelect={() => onDialog("preset")}>
-        <MoveRight />
+        <Tag />
         Change preset
       </Item>
+      {onSelect && (
+        <Item onSelect={() => onSelect(t.id)}>
+          <ListChecks />
+          Select
+        </Item>
+      )}
       <Separator />
       <Item variant="destructive" onSelect={() => onDialog("delete")}>
         <Trash2 />
@@ -186,20 +176,11 @@ export function TorrentActionsKebab(props: MenuProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Torrent actions"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <Button variant="ghost" size="icon-sm" aria-label="Torrent actions">
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        className="min-w-52"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <DropdownMenuContent align="end" className="min-w-52">
         <MenuItems
           {...props}
           Item={DropdownMenuItem}
@@ -228,11 +209,14 @@ export function TorrentRowContextMenu({
   );
 }
 
-export function TorrentActions({ t }: { t: Torrent }) {
-  const { setDialog, dialog } = useTorrentDialog(t);
+export function TorrentActions({
+  t,
+  onSelect,
+}: Pick<MenuProps, "t" | "onSelect">) {
+  const { setDialog, dialog } = useTorrentDialog([t]);
   return (
     <>
-      <TorrentActionsKebab t={t} onDialog={setDialog} />
+      <TorrentActionsKebab t={t} onDialog={setDialog} onSelect={onSelect} />
       {dialog}
     </>
   );
@@ -241,47 +225,62 @@ export function TorrentActions({ t }: { t: Torrent }) {
 function ConfirmDialog({
   kind,
   open,
-  torrentName,
+  torrents,
   pending,
   onCancel,
   onConfirm,
 }: {
   kind: ConfirmKind;
   open: boolean;
-  torrentName: string;
+  torrents: Torrent[];
   pending: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const several = torrents.length > 1;
   const meta =
     kind === "delete"
       ? {
-          title: "Delete torrent?",
-          description:
-            "Sends a final stopped announce, then removes the torrent and its announce history. This cannot be undone.",
+          title: several
+            ? `Delete ${torrents.length} torrents?`
+            : "Delete torrent?",
+          description: several
+            ? "Sends final stopped announces, then removes the torrents and their announce history. This cannot be undone."
+            : "Sends a final stopped announce, then removes the torrent and its announce history. This cannot be undone.",
           confirmLabel: "Delete",
           confirmPending: "Deleting…",
           confirmVariant: "destructive" as const,
         }
       : {
-          title: "Announce now?",
+          title: several
+            ? `Announce ${torrents.length} torrents now?`
+            : "Announce now?",
           description:
-            "Contacts the tracker outside the normal interval. Some private trackers throttle or warn about frequent manual announces.",
+            "Contacts trackers outside the normal interval. Some private trackers throttle or warn about frequent manual announces.",
           confirmLabel: "Announce",
           confirmPending: "Announcing…",
           confirmVariant: "default" as const,
         };
 
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && !pending && onCancel()}>
+    <Dialog
+      open={open}
+      onOpenChange={(v) => !v && onCancel()}
+      dismissible={!pending}
+    >
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{meta.title}</DialogTitle>
           <DialogDescription>{meta.description}</DialogDescription>
         </DialogHeader>
-        <p className="rounded-2xl bg-muted px-4 py-3 font-medium break-words">
-          {torrentName}
-        </p>
+        <div
+          data-vaul-no-drag
+          className="max-h-[35vh] space-y-1 overflow-y-auto overscroll-contain rounded-2xl bg-muted px-4 py-3 font-medium break-words"
+        >
+          {torrents.map((t) => (
+            <p key={t.id}>{t.name}</p>
+          ))}
+        </div>
         <DialogFooter>
           <Button
             type="button"

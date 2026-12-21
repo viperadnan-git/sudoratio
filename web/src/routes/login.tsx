@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useTitle } from "@/hooks/use-title";
 import { ApiError, api } from "@/lib/api";
 import {
   clearToken,
@@ -33,6 +34,7 @@ export const Route = createFileRoute("/login")({
 });
 
 function LoginPage() {
+  useTitle("Sign in");
   const navigate = useNavigate();
   const search = Route.useSearch();
 
@@ -69,7 +71,7 @@ function LoginPage() {
       <Card className="w-full max-w-sm gap-8 py-7">
         <CardContent className="px-7">
           <Logo />
-          <h1 className="mt-10 text-3xl leading-tight font-medium tracking-tight">
+          <h1 className="mt-10 text-2xl leading-tight font-medium tracking-tight">
             Sign in
           </h1>
           <p className="mt-1 text-muted-foreground">

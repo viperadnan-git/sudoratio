@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/** Floats above the page (and the phone tab bar) while a form has unsaved edits. Saving submits the form. */
+/** Takes the place of the phone tab bar, or floats above the page, while a form has unsaved edits. Saving submits the form. */
 export function SaveBar({
   open,
   message,
@@ -23,7 +23,7 @@ export function SaveBar({
     <div
       inert={!open}
       className={cn(
-        "sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 mx-auto mt-4 flex w-full max-w-xl items-center gap-2 panel rounded-full p-1.5 pl-5 shadow-2xl transition-[opacity,translate] duration-200 ease-out md:bottom-5",
+        "z-20 mx-auto mt-4 flex max-w-xl items-center gap-2 panel rounded-full p-1.5 pl-5 shadow-2xl transition-[opacity,translate] duration-200 ease-out max-md:fixed max-md:inset-x-3 max-md:bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-md:z-40 max-md:min-h-17 max-md:pr-3 md:sticky md:bottom-5 md:w-full",
         !open && "translate-y-3 opacity-0",
       )}
     >

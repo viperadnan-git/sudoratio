@@ -15,13 +15,13 @@ cd web && bun install && bun run dev
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cd web && bun run check && bun run tsc --noEmit && bun run build
+cd web && bun run check && bun run tsc --noEmit && bun run test && bun run build
 
 # One test, by name substring
 cargo test -p sudoratio-core random_pool_with_checksum_known_vectors
 ```
 
-- Use `bun` for everything in `web/`. `bun run check --write` fixes formatting and import order. There are no frontend tests.
+- Use `bun` for everything in `web/`. `bun run check --write` fixes formatting and import order. Frontend tests cover the helpers in `web/src/lib` only.
 - Debug builds don't build the UI: the server embeds whatever is in `web/dist`, or a placeholder page. Release builds, or `SUDORATIO_BUILD_WEB=1`, run the frontend build.
 
 ## Read first
@@ -39,14 +39,14 @@ Put reference material in those files and link to it. Keep only commands and rul
 ## Rules
 
 - Keep `sudoratio-core` usable without the server.
-- Persist every new engine mutation; nothing does it for you.
+- Call `persist_dirty` after an engine mutation; otherwise it is saved up to a minute later.
 - Change torrent state only through `scheduler/slots.rs`.
 - Read preset profile pins through `Engine::usable_pin`.
 - A SQLite schema change needs its own upgrade step. New `PresetPolicy` fields need `#[serde(default)]`.
 - To support a new client version, append a variant and keep the existing ones.
 - Never remove a base field from a bundled client. Users' own variants inherit it.
 - UI components: check shadcn first (`bunx shadcn@latest add <name>` in `web/`), then restyle the installed file in `web/src/components/ui`. Never hand-roll a component shadcn has. Change its `cn` import to `@/lib/utils` and remove the `cn` package it adds.
-- Colours, fonts and surfaces (`panel`, `raised`, `hatch`, `ticks`) live in `web/src/styles.css`. Use them instead of one-off values.
+- Colours, fonts and surfaces (`panel`, `raised`, `ticks`) live in `web/src/styles.css`. Use them instead of one-off values.
 
 ## Keep in sync
 

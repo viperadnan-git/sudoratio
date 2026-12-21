@@ -4,23 +4,21 @@
 pub(crate) mod delay_queue;
 pub(crate) mod slots;
 
-pub(crate) use slots::{
-    remove_from_active, remove_torrent, request_slot_for_torrent, try_fill_slots,
-    try_fill_slots_with_jitter, user_resume_torrent, user_stop_torrent,
-};
+pub(crate) use slots::{request_slot_for_torrent, try_fill_slots, try_fill_slots_with_jitter};
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::state::Engine;
-use crate::torrent::{
-    AnnounceEvent, AnnounceQueryOverrides, StopReason, TorrentId, TorrentState, TransferPhase,
-};
+use crate::torrent::{AnnounceEvent, AnnounceQueryOverrides, StopReason, TorrentId, TorrentState};
 
 const MAX_CONSECUTIVE_FAILS: u32 = 5;
 
-pub(crate) fn should_pause_tiny_swarm(inner: &Engine, tid: TorrentId) -> bool {
+/// What a crash can lose. qBittorrent saves its resume data this often too.
+const SAVE_INTERVAL: Duration = Duration::from_secs(60);
+
+fn should_pause_tiny_swarm(inner: &Engine, tid: TorrentId) -> bool {
     let Some(e) = inner.torrents.get(&tid) else {
         return false;
     };
@@ -29,11 +27,11 @@ pub(crate) fn should_pause_tiny_swarm(inner: &Engine, tid: TorrentId) -> bool {
     if min == 0 {
         return false;
     }
-    let seeders = e.with_state(|s| s.last_seeders);
+    let seeders = e.state.lock().last_seeders;
     matches!(seeders, Some(n) if n < min)
 }
 
-pub(crate) fn should_pause_no_leechers(inner: &Engine, tid: TorrentId) -> bool {
+fn should_pause_no_leechers(inner: &Engine, tid: TorrentId) -> bool {
     let Some(e) = inner.torrents.get(&tid) else {
         return false;
     };
@@ -41,7 +39,7 @@ pub(crate) fn should_pause_no_leechers(inner: &Engine, tid: TorrentId) -> bool {
     if !policy.pause_torrent_with_zero_leechers {
         return false;
     }
-    let since = e.with_state(|s| s.zero_leechers_since);
+    let since = e.state.lock().zero_leechers_since;
     let Some(since_ms) = since else {
         return false;
     };
@@ -68,15 +66,30 @@ fn tracker_reschedule_delay_secs(
     base.saturating_add(extra)
 }
 
-async fn delay_schedule(
+/// Schedule the announce that follows one just sent, unless the torrent was stopped or got a
+/// newer event (`started`, `completed`) while that one was in flight. A `started` retry goes
+/// ahead of any other event: bandwidth is registered only once it succeeds.
+async fn schedule_next(
     inner: &Engine,
     torrent_id: TorrentId,
     event: AnnounceEvent,
     delay: Duration,
 ) {
     let mut st = inner.seeding_state.lock();
+    let keep_queued = match st.delay.event_for(torrent_id) {
+        None => false,
+        Some(queued) => event != AnnounceEvent::Started || queued == AnnounceEvent::Started,
+    };
+    if !is_active(inner, torrent_id) || keep_queued {
+        return;
+    }
     st.delay.add_or_replace(torrent_id, event, delay);
     inner.orchestrator_notify.notify_one();
+}
+
+fn is_active(inner: &Engine, tid: TorrentId) -> bool {
+    let row = inner.torrents.get(&tid);
+    row.is_some_and(|e| e.lifecycle().is_active())
 }
 
 /// Wait until the next announce deadline or until the queue is rescheduled.
@@ -105,6 +118,7 @@ pub(crate) async fn run_loop(inner: Arc<Engine>) {
     let bw_ms = inner.config.load().bandwidth_tick_ms.max(1);
     let mut t_bw = tokio::time::interval(Duration::from_millis(bw_ms));
     t_bw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut t_save = tokio::time::interval(SAVE_INTERVAL);
     loop {
         if inner.shutting_down.load(Ordering::SeqCst) {
             break;
@@ -139,58 +153,34 @@ pub(crate) async fn run_loop(inner: Arc<Engine>) {
             _ = t_bw.tick() => {
                 inner.transfer_tick().await;
             }
+            _ = t_save.tick() => inner.persist_dirty(),
             _ = orchestrator_wait(&inner, next_deadline) => {}
         }
     }
 }
 
-/// Single auto-pause helper. Skips the `stopped` announce when the tracker
-/// is already known unreachable (`TrackerFailed`).
-pub(crate) async fn auto_pause(inner: &Engine, tid: TorrentId, reason: StopReason) {
-    let mode = if reason == StopReason::TrackerFailed {
-        slots::StopMode::Silent
-    } else {
-        slots::StopMode::Announce
-    };
-    slots::stop_torrent(inner, tid, mode).await;
-    if let Some(e) = inner.torrents.get(&tid) {
-        e.with_state(|s| {
-            s.state = TorrentState::Stopped(reason);
-            // Clear stale grace so resume / config-toggle starts a fresh 3h window.
-            if reason == StopReason::NoLeechers {
-                s.zero_leechers_since = None;
-            }
-        });
+async fn auto_pause(inner: &Engine, tid: TorrentId, reason: StopReason) {
+    if !is_active(inner, tid) {
+        return;
+    }
+    if slots::leave_swarm(inner, tid, TorrentState::Stopped(reason)) {
+        slots::announce_stopped(inner, tid).await;
     }
     try_fill_slots(inner).await;
-    inner.emit_state_change(tid);
+    inner.persist_dirty();
 }
 
-fn upload_ratio_applies(inner: &Engine, tid: TorrentId) -> bool {
-    inner
-        .torrents
-        .get(&tid)
-        .map(|r| !r.download_first || r.transfer_phase() == TransferPhase::Seeding)
-        .unwrap_or(true)
-}
-
-/// Run the post-success policy checks (no-leechers / upload-ratio) for a
-/// successful announce. Returns `true` if the torrent has been auto-paused
-/// and the caller should NOT schedule the next announce.
-async fn maybe_auto_pause(inner: &Engine, tid: TorrentId) -> bool {
+/// The preset rule that stops this torrent now, if any.
+pub(crate) fn pause_reason(inner: &Engine, tid: TorrentId) -> Option<StopReason> {
     if should_pause_tiny_swarm(inner, tid) {
-        auto_pause(inner, tid, StopReason::TinySwarm).await;
-        return true;
+        Some(StopReason::TinySwarm)
+    } else if should_pause_no_leechers(inner, tid) {
+        Some(StopReason::NoLeechers)
+    } else if inner.has_reached_upload_ratio_limit(tid) {
+        Some(StopReason::UploadRatio)
+    } else {
+        None
     }
-    if should_pause_no_leechers(inner, tid) {
-        auto_pause(inner, tid, StopReason::NoLeechers).await;
-        return true;
-    }
-    if upload_ratio_applies(inner, tid) && inner.has_reached_upload_ratio_limit(tid) {
-        auto_pause(inner, tid, StopReason::UploadRatio).await;
-        return true;
-    }
-    false
 }
 
 /// Tracker error path: bump fail count; pause as `TrackerFailed` when the
@@ -202,20 +192,30 @@ async fn handle_announce_error(inner: &Engine, tid: TorrentId, retry_event: Anno
         return;
     }
     let iv = Duration::from_secs(u64::from(inner.last_interval_secs(tid)));
-    delay_schedule(inner, tid, retry_event, iv).await;
+    schedule_next(inner, tid, retry_event, iv).await;
 }
 
 async fn handle_queued_announce(inner: Arc<Engine>, tid: TorrentId, ev: AnnounceEvent) {
+    // Stopped while waiting for a permit.
+    if !is_active(&inner, tid) {
+        return;
+    }
     let res = inner
         .exec_tracker_announce(tid, ev, &AnnounceQueryOverrides::default())
         .await;
-    match (ev, res) {
-        (AnnounceEvent::Started | AnnounceEvent::None | AnnounceEvent::Completed, Ok(out)) => {
-            if ev == AnnounceEvent::Started {
-                inner.register_bandwidth_for_torrent(tid);
-            }
+    if ev == AnnounceEvent::Started && res.is_ok() {
+        inner.register_bandwidth_for_torrent(tid);
+    }
+    // Stopped while this was in flight.
+    if !is_active(&inner, tid) {
+        inner.bandwidth.unregister_torrent(tid);
+        return;
+    }
+    match res {
+        Ok(out) => {
             inner.post_announce_success(tid, &out);
-            if maybe_auto_pause(&inner, tid).await {
+            if let Some(reason) = pause_reason(&inner, tid) {
+                auto_pause(&inner, tid, reason).await;
                 return;
             }
             inner.reset_consecutive_fails(tid);
@@ -225,18 +225,29 @@ async fn handle_queued_announce(inner: Arc<Engine>, tid: TorrentId, ev: Announce
                 .map(|e| e.policy_snapshot().max_announce_jitter)
                 .unwrap_or(0);
             let iv = Duration::from_secs(u64::from(tracker_reschedule_delay_secs(&out, jitter)));
-            delay_schedule(&inner, tid, AnnounceEvent::None, iv).await;
+            schedule_next(&inner, tid, AnnounceEvent::None, iv).await;
         }
-        (
-            ev @ (AnnounceEvent::Started | AnnounceEvent::None | AnnounceEvent::Completed),
-            Err(_),
-        ) => {
-            handle_announce_error(&inner, tid, ev).await;
-        }
-        (AnnounceEvent::Stopped, _) => {
-            // Fire-and-forget: real clients never retry `stopped`.
-            inner.bandwidth.unregister_torrent(tid, &inner.torrents);
-            remove_from_active(&inner, tid).await;
-        }
+        Err(_) => handle_announce_error(&inner, tid, ev).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn started_retry_replaces_a_regular_announce_only() {
+        let engine = Engine::new_in_memory(crate::config::EngineConfig::default());
+        let meta = slots::tests::meta("a", 1);
+        let id = engine.add_torrent_metainfo(meta).await.unwrap();
+        let queued = || engine.seeding_state.lock().delay.event_for(id);
+        let hour = Duration::from_secs(3600);
+        engine.seeding_state.lock().delay.remove_torrent(id);
+
+        schedule_next(&engine, id, AnnounceEvent::None, hour).await;
+        schedule_next(&engine, id, AnnounceEvent::Started, hour).await;
+        assert_eq!(queued(), Some(AnnounceEvent::Started));
+        schedule_next(&engine, id, AnnounceEvent::None, hour).await;
+        assert_eq!(queued(), Some(AnnounceEvent::Started));
     }
 }

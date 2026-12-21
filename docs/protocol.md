@@ -91,7 +91,7 @@ The next announce is scheduled after each successful one:
 delay = max(interval, min interval) + random(0 … max_announce_jitter) seconds
 ```
 
-**When an announce fails**, sudoratio switches to the next tracker, in [BEP 12](https://www.bittorrent.org/beps/bep_0012.html) tier order, and retries after the last known interval without jitter. A success resets the failure count and moves that tracker to the front of its tier. A failed `stopped` is never retried.
+**When an announce fails**, sudoratio switches to the next tracker, in [BEP 12](https://www.bittorrent.org/beps/bep_0012.html) tier order, and retries after the last known interval without jitter. A success resets the failure count and moves that tracker to the front of its tier. A `stopped` gets 10 seconds and is never retried; a torrent resumed meanwhile sends `started` only after it is done.
 
 **After a restart**, `started` announces are spread out at random so they are not all sent at once.
 
@@ -184,7 +184,7 @@ curl -s -H "$AUTH" "$API/torrents/$HASH/announces?limit=200" | jq -r '
 1797713504326,"none",true,501686,200
 ```
 
-Each entry holds the full request and response, including failures. Results are newest first; use `offset` for more than 200. The [API reference](api.md) covers manual announces with values you choose.
+Each entry holds the full request and response, including failures. Results are newest first; for more than 200, pass the last `seq` as `before`. The [API reference](api.md) covers manual announces with values you choose.
 
 > [!WARNING]
 > Announce URLs often contain a private passkey. Remove it before you share recorded data.

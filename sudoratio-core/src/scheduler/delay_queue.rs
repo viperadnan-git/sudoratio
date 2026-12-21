@@ -41,7 +41,7 @@ pub struct DelayQueue {
 impl DelayQueue {
     pub fn add_or_replace(&mut self, torrent_id: TorrentId, event: AnnounceEvent, delay: Duration) {
         let release_at = Instant::now() + delay;
-        self.retain(|i| i.torrent_id != torrent_id);
+        self.remove_torrent(torrent_id);
         self.heap.push(Item {
             release_at,
             torrent_id,
@@ -49,17 +49,13 @@ impl DelayQueue {
         });
     }
 
-    pub fn remove_torrent(&mut self, torrent_id: TorrentId) {
-        self.retain(|i| i.torrent_id != torrent_id);
+    pub fn event_for(&self, torrent_id: TorrentId) -> Option<AnnounceEvent> {
+        let item = self.heap.iter().find(|i| i.torrent_id == torrent_id)?;
+        Some(item.event)
     }
 
-    fn retain(&mut self, mut pred: impl FnMut(&Item) -> bool) {
-        let drained: Vec<_> = self.heap.drain().collect();
-        for i in drained {
-            if pred(&i) {
-                self.heap.push(i);
-            }
-        }
+    pub fn remove_torrent(&mut self, torrent_id: TorrentId) {
+        self.heap.retain(|i| i.torrent_id != torrent_id);
     }
 
     /// Earliest scheduled `release_at`, if any (for deadline-driven wakeups).

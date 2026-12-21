@@ -41,21 +41,7 @@ pub fn expand_charset(src: &str) -> Vec<char> {
 }
 
 pub fn url_encode_query_component(s: &str, exclusion: &Regex, hex_upper: bool) -> String {
-    let mut out = String::new();
-    for ch in s.chars() {
-        let mut buf = [0u8; 4];
-        let enc = ch.encode_utf8(&mut buf);
-        for &byte in enc.as_bytes() {
-            if exclusion.is_match(&(byte as char).to_string()) {
-                out.push(byte as char);
-            } else if hex_upper {
-                out.push_str(&format!("%{:02X}", byte));
-            } else {
-                out.push_str(&format!("%{:02x}", byte));
-            }
-        }
-    }
-    out
+    url_encode_query_bytes(s.as_bytes(), exclusion, hex_upper)
 }
 
 pub fn url_encode_query_bytes(bytes: &[u8], exclusion: &Regex, hex_upper: bool) -> String {

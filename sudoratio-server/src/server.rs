@@ -42,28 +42,18 @@ fn api_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
             "/torrents",
             get(routes::torrents::list).post(routes::torrents::add),
         )
+        .route("/torrents/pause", post(routes::torrents::pause))
+        .route("/torrents/resume", post(routes::torrents::resume))
+        .route("/torrents/delete", post(routes::torrents::delete))
+        .route("/torrents/announce", post(routes::torrents::announce))
+        .route("/torrents/preset", post(routes::torrents::assign_preset))
         .route(
             "/torrents/{info_hash}",
-            get(routes::torrents::get)
-                .patch(routes::torrents::patch)
-                .delete(routes::torrents::delete),
-        )
-        .route(
-            "/torrents/{info_hash}/announce",
-            post(routes::torrents::announce),
+            get(routes::torrents::get).patch(routes::torrents::patch),
         )
         .route(
             "/torrents/{info_hash}/announces",
             get(routes::torrents::announces),
-        )
-        .route("/torrents/{info_hash}/pause", post(routes::torrents::pause))
-        .route(
-            "/torrents/{info_hash}/resume",
-            post(routes::torrents::resume),
-        )
-        .route(
-            "/torrents/{info_hash}/preset",
-            post(routes::torrents::assign_preset),
         )
         .route(
             "/presets",

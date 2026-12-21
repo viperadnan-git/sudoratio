@@ -18,7 +18,7 @@
 		<title>sudoratio</title>
 		<script>
 			// Sync theme before React mounts to avoid a flash of the wrong theme. Mirrors
-			// THEME_INIT_SCRIPT in src/lib/theme.ts; default = dark.
+			// applyTheme in src/lib/theme.ts; default = dark.
 			(() => {
 				try {
 					const t = localStorage.getItem("sudoratio.theme");

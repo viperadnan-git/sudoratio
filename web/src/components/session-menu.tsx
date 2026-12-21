@@ -20,7 +20,7 @@ export function SessionMenu() {
 
   const onLogout = () => {
     clearToken();
-    navigate({ to: "/login", replace: true });
+    navigate({ to: "/login", replace: true, ignoreBlocker: true });
   };
 
   return (

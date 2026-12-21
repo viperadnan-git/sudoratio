@@ -41,6 +41,15 @@ pub struct AnnounceResponseTrace {
     pub body: serde_json::Value,
 }
 
+/// A saved [`AnnounceTrace`]. `seq` counts up per torrent and never changes, so it works as a
+/// paging cursor while new announces keep arriving.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredAnnounce {
+    pub seq: i64,
+    #[serde(flatten)]
+    pub trace: AnnounceTrace,
+}
+
 /// One tracker announce attempt (success or failure), like a client session log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnnounceTrace {

@@ -36,6 +36,22 @@ export function ChipStrip({
   );
 }
 
+export function PresetDot({
+  color,
+  className,
+}: {
+  color: string;
+  className?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("size-2.5 shrink-0 rounded-full", className)}
+      style={{ background: color }}
+    />
+  );
+}
+
 export function PresetChip({
   value,
   active,
@@ -68,16 +84,9 @@ export function PresetChip({
 
   return (
     <ToggleGroupItem ref={ref} value={value}>
-      {icon ??
-        (color && (
-          <span
-            aria-hidden="true"
-            className="size-2.5 shrink-0 rounded-full"
-            style={{ background: color }}
-          />
-        ))}
+      {icon ?? (color && <PresetDot color={color} />)}
       <span className="max-w-[20ch] truncate">{label}</span>
-      {count != null && <span className="opacity-55">{count}</span>}
+      {count != null && <span className="opacity-70">{count}</span>}
     </ToggleGroupItem>
   );
 }
