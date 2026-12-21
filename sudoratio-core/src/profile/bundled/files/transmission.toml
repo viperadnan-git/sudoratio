@@ -34,6 +34,7 @@ peer_id.prefix = "-TR3000-"
 peer_id.renew = "on_stop"
 key.random = "hex_int31"
 key.case = "lower"
+key.shared = true
 url_encoding.hex = "lower"
 
 [version."4.0.5"]
