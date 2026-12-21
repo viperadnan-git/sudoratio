@@ -486,6 +486,8 @@ pub(crate) struct TorrentMutable {
     /// Its `stopped` is not done yet. It must not start before that, or the tracker would see
     /// `started` first and drop it.
     pub leaving: bool,
+    /// Announced since it last got a slot, so the tracker is owed a `stopped`.
+    pub announced: bool,
     /// `tracker id` per announce URL. Lost on restart, like a real client's session.
     pub tracker_ids: HashMap<String, Vec<u8>>,
 }
@@ -498,6 +500,15 @@ impl TorrentMutable {
 }
 
 impl TorrentEntry {
+    /// Call before announcing. Checks and marks under one lock, so a pause either prevents the
+    /// announce or knows to follow it with a `stopped`. Returns whether the torrent is active.
+    pub(crate) fn begin_announce(&self) -> bool {
+        let mut s = self.state.lock();
+        let active = s.state.is_active();
+        s.announced |= active;
+        active
+    }
+
     pub(crate) fn uploaded(&self) -> u64 {
         self.uploaded.load(Ordering::Relaxed)
     }

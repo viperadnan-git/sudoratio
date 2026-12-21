@@ -261,12 +261,14 @@ impl Engine {
             .filter(|r| r.lifecycle().is_active())
             .map(|r| *r.key())
             .collect();
+        let mut freed_slot = false;
         stopped.retain(|&tid| {
             crate::scheduler::pause_reason(self, tid).is_some_and(|reason| {
+                freed_slot = true;
                 crate::scheduler::slots::leave_swarm(self, tid, TorrentState::Stopped(reason))
             })
         });
-        if !stopped.is_empty() {
+        if freed_slot {
             self.settle(stopped).await;
         }
     }

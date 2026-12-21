@@ -152,14 +152,15 @@ pub(crate) async fn request_slot_for_torrent(inner: &Engine, tid: TorrentId) {
 /// announce still in flight cannot schedule another one. One already stopped keeps its reason.
 /// Returns whether the caller owes the tracker an [`announce_stopped`].
 pub(crate) fn leave_swarm(inner: &Engine, tid: TorrentId, to: TorrentState) -> bool {
-    let was_active = match inner.torrents.get(&tid) {
+    let (was_active, owes_stopped) = match inner.torrents.get(&tid) {
         Some(e) => e.with_state(|s| {
             let was_active = s.state.is_active();
             if !s.state.is_stopped() {
                 s.state = to;
             }
-            s.leaving |= was_active;
-            was_active
+            let owes_stopped = was_active && std::mem::take(&mut s.announced);
+            s.leaving |= owes_stopped;
+            (was_active, owes_stopped)
         }),
         None => return false,
     };
@@ -168,7 +169,7 @@ pub(crate) fn leave_swarm(inner: &Engine, tid: TorrentId, to: TorrentState) -> b
     if was_active {
         inner.bandwidth.unregister_torrent(tid);
     }
-    was_active
+    owes_stopped
 }
 
 /// Put a stopped torrent back in the queue; the caller refills slots.
@@ -251,7 +252,7 @@ pub(crate) mod tests {
     use crate::config::EngineConfig;
     use crate::preset::{PresetPolicy, PresetPolicyUpdate, DEFAULT_PRESET_ID};
     use crate::state::Engine;
-    use crate::torrent::{MetainfoTorrent, TorrentQuery};
+    use crate::torrent::{MetainfoTorrent, TorrentQuery, TorrentState};
 
     fn engine_with_cap(cap: usize) -> std::sync::Arc<Engine> {
         let e = Engine::new_in_memory(EngineConfig::default());
@@ -396,6 +397,42 @@ pub(crate) mod tests {
         let stats = engine.stats().await;
         assert_eq!((stats.active_torrents, stats.waiting_torrents), (1, 0));
         engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stopped_is_owed_only_after_an_announce() {
+        // Nothing runs the queue in memory, so `started` stays pending.
+        let engine = engine_with_cap(1);
+        let id = engine.add_torrent_metainfo(meta("a", 1)).await.unwrap();
+        let leave = || super::leave_swarm(&engine, id, TorrentState::Queued);
+        assert!(!leave());
+
+        // It can take a slot again at once: no `stopped` is pending.
+        super::try_fill_slots(&engine).await;
+        assert!(engine.torrents.get(&id).unwrap().begin_announce());
+        assert!(leave());
+        assert!(!leave());
+
+        super::announce_stopped(&engine, id).await;
+        super::try_fill_slots(&engine).await;
+        assert_eq!(engine.stats().await.active_torrents, 1);
+        assert!(!leave());
+    }
+
+    #[tokio::test]
+    async fn rule_frees_the_slot_of_a_torrent_that_never_announced() {
+        let engine = engine_with_cap(1);
+        let first = engine.add_torrent_metainfo(meta("a", 1)).await.unwrap();
+        let second = engine.add_torrent_metainfo(meta("b", 2)).await.unwrap();
+        engine
+            .torrents
+            .get(&first)
+            .unwrap()
+            .store_uploaded(1024 * 1024);
+        engine.transfer_tick().await;
+        let state = |id| engine.export_torrent(id).unwrap().state;
+        assert!(state(first).is_stopped());
+        assert!(state(second).is_active());
     }
 
     // Silences unused-import warning when not all helpers consumed in this file.

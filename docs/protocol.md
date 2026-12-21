@@ -83,7 +83,7 @@ Parameter order, percent-encoding and any fixed parameters also come from the pr
 | `started` | The torrent gets an active slot |
 | *(none)* | The announce interval has passed |
 | `completed` | A simulated download finishes |
-| `stopped` | The torrent is paused, removed or stopped by a rule, or the server shuts down |
+| `stopped` | The torrent is paused, removed or stopped by a rule, or the server shuts down. Not sent if it has not announced since it got its slot |
 
 The next announce is scheduled after each successful one:
 

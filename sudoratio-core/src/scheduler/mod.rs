@@ -220,7 +220,7 @@ async fn handle_announce_error(inner: &Engine, tid: TorrentId, retry_event: Anno
 
 async fn handle_queued_announce(inner: Arc<Engine>, tid: TorrentId, ev: AnnounceEvent) {
     // Stopped while waiting for a permit.
-    if !is_active(&inner, tid) {
+    if !inner.torrents.get(&tid).is_some_and(|e| e.begin_announce()) {
         return;
     }
     let res = inner

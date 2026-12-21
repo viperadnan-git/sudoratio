@@ -837,6 +837,7 @@ impl Engine {
                 next_announce_unix_ms: 0,
                 zero_leechers_since: None,
                 leaving: false,
+                announced: false,
                 tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(true)),
@@ -893,7 +894,7 @@ impl Engine {
     ) -> Result<(), SudoratioError> {
         match self.torrents.get(&torrent_id) {
             None => return Err(SudoratioError::TorrentNotFound),
-            Some(e) if !e.lifecycle().is_active() => {
+            Some(e) if !e.begin_announce() => {
                 return Err(SudoratioError::TorrentNotActive);
             }
             _ => {}
@@ -1289,6 +1290,7 @@ impl Engine {
                 next_announce_unix_ms: 0,
                 zero_leechers_since: None,
                 leaving: false,
+                announced: false,
                 tracker_ids: Default::default(),
             }),
             dirty: Arc::new(AtomicBool::new(false)),
@@ -1920,6 +1922,11 @@ mod tests {
         let stuck = add(&engine, 2, &silent_tracker()).await;
         // Dropping the call is what a closed browser tab does.
         let ids = [healthy, stuck];
+        until("announced", || {
+            ids.iter()
+                .all(|id| engine.torrents.get(id).unwrap().state.lock().announced)
+        })
+        .await;
         let call = engine.remove_torrents(&ids);
         assert!(tokio::time::timeout(Duration::from_millis(500), call)
             .await
