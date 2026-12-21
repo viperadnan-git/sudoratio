@@ -223,6 +223,7 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
     let mut file_bytes: Option<Bytes> = None;
     let mut download_before_seed = false;
     let mut preset_id: Option<String> = None;
+    let mut client: Option<String> = None;
 
     loop {
         let field = match multipart.next_field().await {
@@ -252,6 +253,10 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
                     }
                 }
             }
+            Some("client") => match field.text().await {
+                Ok(t) => client = Some(t).filter(|t| !t.is_empty()),
+                Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+            },
             _ => {}
         }
     }
@@ -271,7 +276,7 @@ pub async fn add(State(s): State<Arc<AppState>>, mut multipart: Multipart) -> Re
     let info_hash = meta.info_hash.clone();
     match s
         .core
-        .add_torrent_metainfo_with_preset(meta, preset_id.as_deref())
+        .add_torrent_metainfo_with(meta, preset_id.as_deref(), client)
         .await
     {
         Ok(_id) => Json(serde_json::json!({ "info_hash": info_hash })).into_response(),

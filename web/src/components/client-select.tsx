@@ -14,6 +14,7 @@ export function ClientSelect({
   value,
   onChange,
   emptyLabel,
+  disabled,
   className,
 }: {
   /** `client@version`, null for `emptyLabel`, or undefined for nothing chosen yet. */
@@ -21,6 +22,7 @@ export function ClientSelect({
   onChange: (id: string | null) => void;
   /** Offers to choose none, under this name. */
   emptyLabel?: string;
+  disabled?: boolean;
   className?: string;
 }) {
   const { data: profiles } = useProfiles();
@@ -36,6 +38,7 @@ export function ClientSelect({
           );
           onChange(picked?.variants[0].id ?? null);
         }}
+        disabled={disabled}
         className="min-w-0 flex-1"
         aria-label="Client"
       >
@@ -57,6 +60,7 @@ export function ClientSelect({
         <NativeSelect
           value={value ?? ""}
           onChange={(e) => onChange(e.currentTarget.value)}
+          disabled={disabled}
           className="w-28 shrink-0"
           aria-label="Version"
         >

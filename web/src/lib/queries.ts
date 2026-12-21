@@ -246,10 +246,13 @@ export function useAddTorrent() {
       file,
       downloadBeforeSeed,
       presetId,
+      client,
     }: {
       file: File | Blob;
       downloadBeforeSeed: boolean;
       presetId?: string;
+      /** `client@version`, or null to follow the preset. */
+      client: string | null;
     }) => {
       const form = new FormData();
       form.append(
@@ -262,6 +265,7 @@ export function useAddTorrent() {
         downloadBeforeSeed ? "true" : "false",
       );
       if (presetId) form.append("preset_id", presetId);
+      if (client) form.append("client", client);
       return api<{ info_hash: string }>("/api/v1/torrents", {
         method: "POST",
         body: form,

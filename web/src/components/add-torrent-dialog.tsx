@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, FileUp, TriangleAlert, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
+import { ClientSelect } from "@/components/client-select";
 import { PresetDot } from "@/components/preset-chip";
 import { PresetPickerDialog } from "@/components/preset-picker-dialog";
 import { Button } from "@/components/ui/button";
@@ -25,10 +26,16 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { ApiError, errorMessage } from "@/lib/api";
+import { effectiveClient, pinnedClient } from "@/lib/clients";
 import { fmtBytes } from "@/lib/format";
 import { PRESET_SWATCHES } from "@/lib/preset-colors";
 import { usePresetSelection } from "@/lib/preset-context";
-import { invalidateTorrents, useAddTorrent, usePresets } from "@/lib/queries";
+import {
+  invalidateTorrents,
+  useAddTorrent,
+  usePresets,
+  useProfiles,
+} from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 type ItemStatus = "pending" | "uploading" | "ok" | "duplicate" | "error";
@@ -66,17 +73,23 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
   const add = useAddTorrent();
   const { activeId } = usePresetSelection();
   const { data: presets } = usePresets();
+  const { data: profiles } = useProfiles();
   const initialPresetId = activeId !== "all" ? activeId : "default";
   const [presetId, setPresetId] = useState<string>(initialPresetId);
+  /** Null follows the preset. */
+  const [client, setClient] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickedPreset =
     (presets ?? []).find((p) => p.id === presetId) ??
     (presets ?? []).find((p) => p.is_default);
+  const presetClient = effectiveClient(pickedPreset, profiles);
+  const fromPreset = !!pinnedClient(pickedPreset, profiles);
 
   const reset = () => {
     setItems([]);
     setDownloadBeforeSeed(false);
     setBusy(false);
+    setClient(null);
     setPresetId(activeId !== "all" ? activeId : "default");
   };
 
@@ -120,6 +133,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
           file: item.file,
           downloadBeforeSeed,
           presetId,
+          client,
         });
         setItemStatus(item.id, "ok");
         added += 1;
@@ -254,6 +268,37 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
               className="size-4 shrink-0 text-muted-foreground"
             />
           </button>
+          <div className="flex min-h-14 flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">Client</p>
+              <p
+                className="mt-1 text-xs break-words text-muted-foreground"
+                aria-live="polite"
+              >
+                {client
+                  ? "Custom. "
+                  : fromPreset
+                    ? `From the preset ${pickedPreset?.name}`
+                    : "The default client"}
+                {client && (
+                  <button
+                    type="button"
+                    onClick={() => setClient(null)}
+                    disabled={busy}
+                    className="rounded-sm text-foreground underline underline-offset-4"
+                  >
+                    {fromPreset ? "Use the preset’s" : "Use the default"}
+                  </button>
+                )}
+              </p>
+            </div>
+            <ClientSelect
+              value={client ?? presetClient?.id}
+              onChange={(id) => setClient(id === presetClient?.id ? null : id)}
+              disabled={busy}
+              className="sm:w-68"
+            />
+          </div>
           <div className="flex min-h-14 items-center gap-3 px-4 py-2">
             <Label
               htmlFor="download-before-seed"

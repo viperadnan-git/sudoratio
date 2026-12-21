@@ -993,16 +993,21 @@ impl Engine {
         &self,
         meta: MetainfoTorrent,
     ) -> Result<TorrentId, SudoratioError> {
-        self.add_torrent_metainfo_with_preset(meta, None).await
+        self.add_torrent_metainfo_with(meta, None, None).await
     }
 
-    pub async fn add_torrent_metainfo_with_preset(
+    /// Without a `client` of its own, the torrent follows its preset.
+    pub async fn add_torrent_metainfo_with(
         &self,
         meta: MetainfoTorrent,
         preset_id: Option<&str>,
+        client: Option<String>,
     ) -> Result<TorrentId, SudoratioError> {
         if self.shutting_down.load(Ordering::SeqCst) {
             return Err(SudoratioError::EngineShuttingDown);
+        }
+        if let Some(id) = client.as_ref().filter(|id| !self.has_client(id)) {
+            return Err(SudoratioError::UnknownClientProfile(id.as_str().into()));
         }
         let preset_id = preset_id.unwrap_or(crate::preset::DEFAULT_PRESET_ID);
         let preset = self
@@ -1034,6 +1039,7 @@ impl Engine {
                 left: initial_left,
                 queue_position,
                 last_announce_interval_seconds: 5,
+                own_client: client,
                 ..Default::default()
             }),
             dirty: Arc::new(AtomicBool::new(true)),
@@ -1671,6 +1677,22 @@ peer_id.prefix = "-qB5990-"
     }
 
     const MINE: &str = "inherits = \"2.2.0\"\nuser_agent = \"Mine\"\npeer_id.prefix = \"-MI1000-\"";
+
+    #[tokio::test]
+    async fn a_torrent_can_be_added_with_its_own_client() {
+        let engine = Engine::new(EngineConfig::default(), None).await.unwrap();
+        let (url, sent) = recording_tracker("d8:intervali1800e5:peers0:e");
+        let add = |client: &str| {
+            engine.add_torrent_metainfo_with(meta(1, &url), None, Some(client.into()))
+        };
+        assert!(add("deluge@missing").await.is_err());
+        assert!(engine.torrents.is_empty());
+        let id = add("transmission@4.1.5").await.unwrap();
+        until("started", || !sent.lock().is_empty()).await;
+        assert!(param(&sent.lock()[0], "peer_id").starts_with("-TR4150-"));
+        let own = engine.export_torrent(id).unwrap().own_client;
+        assert_eq!(own.as_deref(), Some("transmission@4.1.5"));
+    }
 
     /// Every change goes `stopped` as the old client, then `started` as the new one from zero.
     #[tokio::test]
@@ -2662,8 +2684,8 @@ peer_id.prefix = "-qB5990-"
         }
     }
 
-    async fn add(engine: &Engine, hash: u8, url: &str) -> TorrentId {
-        let meta = MetainfoTorrent {
+    fn meta(hash: u8, url: &str) -> MetainfoTorrent {
+        MetainfoTorrent {
             name: format!("t{hash}"),
             info_hash: hex::encode([hash; 20]),
             info_hash_bytes: [hash; 20],
@@ -2672,8 +2694,11 @@ peer_id.prefix = "-qB5990-"
             },
             size: 1 << 40,
             download_before_seed: false,
-        };
-        engine.add_torrent_metainfo(meta).await.unwrap()
+        }
+    }
+
+    async fn add(engine: &Engine, hash: u8, url: &str) -> TorrentId {
+        engine.add_torrent_metainfo(meta(hash, url)).await.unwrap()
     }
 
     async fn until(what: &str, mut done: impl FnMut() -> bool) {
