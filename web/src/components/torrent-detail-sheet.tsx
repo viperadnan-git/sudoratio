@@ -162,7 +162,7 @@ function TorrentDetail({ infoHash }: { infoHash: string }) {
               <Metrics t={t} />
               <ClientRow t={t} preset={preset} />
             </div>
-            <DetailTabs t={t} infoHash={infoHash} scroller={scroller} />
+            <DetailTabs t={t} scroller={scroller} />
           </div>
         )}
       </div>
@@ -222,20 +222,14 @@ function ClientRow({ t, preset }: { t: Torrent; preset: Preset | null }) {
 
 /* ───────────────────────────── tabs ─────────────────────────────── */
 
-/** As wide as its text, with a taller area to tap, and only the app's own focus ring. */
-const TAB =
-  "flex-none px-0 before:absolute before:-inset-x-2 before:-inset-y-2 focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2";
-
 function DetailTabs({
   t,
-  infoHash,
   scroller,
 }: {
   t: Torrent;
-  infoHash: string;
   scroller: RefObject<HTMLDivElement | null>;
 }) {
-  const announces = useTorrentAnnounces(infoHash);
+  const announces = useTorrentAnnounces(t.id);
   return (
     <Tabs defaultValue="announces">
       <TabsList
@@ -243,15 +237,13 @@ function DetailTabs({
         aria-label="Torrent details"
         className="w-full justify-start gap-4 border-b px-0"
       >
-        <TabsTrigger value="announces" className={TAB}>
+        <TabsTrigger value="announces">
           Announces
           <span className="text-xs tabular-nums opacity-70">
             {fmtCount(announces.total)}
           </span>
         </TabsTrigger>
-        <TabsTrigger value="info" className={TAB}>
-          Info
-        </TabsTrigger>
+        <TabsTrigger value="info">Info</TabsTrigger>
       </TabsList>
       <TabsContent value="announces" className="mt-2">
         <Announces {...announces} scroller={scroller} />

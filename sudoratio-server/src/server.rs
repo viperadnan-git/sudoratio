@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
@@ -103,7 +104,12 @@ pub fn build_router(state: Arc<AppState>, api_concurrency: usize) -> Router {
         .layer(ConcurrencyLimitLayer::new(api_concurrency.max(1)))
         .layer(trace)
         // The UI can use a server on another origin. `*` would not cover `Authorization`.
-        .layer(CorsLayer::permissive().allow_headers(AllowHeaders::mirror_request()))
+        // Without a max age, browsers repeat the preflight for almost every poll.
+        .layer(
+            CorsLayer::permissive()
+                .allow_headers(AllowHeaders::mirror_request())
+                .max_age(Duration::from_secs(7200)),
+        )
         .with_state(state)
 }
 

@@ -36,7 +36,7 @@ fn count_active_in_preset(inner: &Engine, preset_id: &str) -> usize {
         .count()
 }
 
-fn cap_for_preset(inner: &Engine, preset_id: &str) -> usize {
+pub(crate) fn cap_for_preset(inner: &Engine, preset_id: &str) -> usize {
     inner
         .presets
         .get(preset_id)

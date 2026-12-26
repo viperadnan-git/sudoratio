@@ -80,8 +80,9 @@ export const SlotsGauge = memo(function SlotsGauge({
       {/* On the arc's baseline. It shrinks from three digits and stacks from four, to stay clear of the arc. */}
       <p
         className={cn(
-          "absolute inset-x-0 text-center leading-none whitespace-nowrap tabular-nums",
-          most > 99 ? "text-base leading-none" : "text-2xl leading-none",
+          "absolute inset-x-0 text-center whitespace-nowrap tabular-nums",
+          most > 99 ? "text-base" : "text-2xl",
+          "leading-none",
           most > 999 ? "bottom-0" : "bottom-[12%]",
         )}
       >

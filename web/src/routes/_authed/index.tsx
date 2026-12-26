@@ -30,7 +30,7 @@ import {
 import { z } from "zod";
 
 import { DownloadProgress } from "@/components/download-progress";
-import { Highlight } from "@/components/highlight";
+import { Highlight, HighlightContext } from "@/components/highlight";
 import { NextAnnounce } from "@/components/next-announce";
 import { PresetChipStrip } from "@/components/preset-chip-strip";
 import { PresetPill } from "@/components/preset-pill";
@@ -185,32 +185,31 @@ function TorrentsPage() {
   const activeId = useActivePreset();
   const { data: presets } = usePresets();
   const { data: stats } = useStats(activeId);
+  const setView = useCallback(
+    (view: Partial<z.infer<typeof searchSchema>>) =>
+      navigate({
+        search: (s) => ({ ...s, ...view }),
+        replace: true,
+        resetScroll: false,
+      }),
+    [navigate],
+  );
   // A deleted preset leaves the URL and the memory.
   const gone = !!preset && !!presets && !activeId;
   useEffect(() => {
     if (!gone) return;
     rememberPreset(undefined);
-    navigate({
-      search: (s) => ({ ...s, preset: undefined }),
-      replace: true,
-      resetScroll: false,
-    });
-  }, [gone, navigate]);
+    setView({ preset: undefined });
+  }, [gone, setView]);
   const filter: Filter = status ?? "all";
   const sort: Sort = {
     key: sortKey ?? "state",
     desc: !!desc,
     userSet: !!sortKey,
   };
-  const setView = (view: Partial<z.infer<typeof searchSchema>>) =>
-    navigate({
-      search: (s) => ({ ...s, ...view }),
-      replace: true,
-      resetScroll: false,
-    });
   const [search, setSearch] = useState(query);
-  // Redrawing every row must not hold up typing.
-  const highlight = useDeferredValue(search);
+  // Redrawing every name must not hold up typing.
+  const highlight = useDeferredValue(search.trim());
   const searchInput = useRef<HTMLInputElement>(null);
   // The URL follows once typing pauses: Safari throws after too many history updates.
   const written = useRef(query);
@@ -218,14 +217,10 @@ function TorrentsPage() {
     if (search === written.current) return;
     const timer = setTimeout(() => {
       written.current = search;
-      navigate({
-        search: (s) => ({ ...s, query: search || undefined }),
-        replace: true,
-        resetScroll: false,
-      });
+      setView({ query: search || undefined });
     }, 300);
     return () => clearTimeout(timer);
-  }, [search, navigate]);
+  }, [search, setView]);
   // Any other change to the URL, such as Back, replaces the text.
   useEffect(() => {
     if (query === written.current) return;
@@ -343,7 +338,6 @@ function TorrentsPage() {
   }, []);
   const rowProps = (t: Torrent) => ({
     t,
-    search: highlight,
     onOpen: selecting ? toggle : open,
     onSelect: toggle,
     selected: selecting ? selection.has(t.id) : undefined,
@@ -353,7 +347,7 @@ function TorrentsPage() {
   const close = () => setView({ selected: undefined });
 
   return (
-    <>
+    <HighlightContext value={highlight}>
       {/* The highlighted nav item already names the page on screen. */}
       <h1 className="sr-only">Torrents</h1>
       <PresetChipStrip
@@ -624,7 +618,7 @@ function TorrentsPage() {
       )}
 
       <TorrentDetailSheet infoHash={selected ?? null} onClose={close} />
-    </>
+    </HighlightContext>
   );
 }
 
@@ -638,15 +632,11 @@ function SpeedCards({ stats }: { stats?: SeedingStatus }) {
         speed={stats?.upload_speed}
         total={stats?.uploaded}
         ratio={stats && fmtRatio(stats.uploaded, stats.size)}
-        goal="Reaches target in"
-        noGoal="No targets pending"
         estimate={stats?.estimates?.target}
       />
       <SpeedCard
         speed={stats?.download_speed}
         total={stats?.downloaded}
-        goal="Finishes in"
-        noGoal="No downloads pending"
         estimate={stats?.estimates?.download}
       />
     </>
@@ -658,23 +648,20 @@ function SpeedCard({
   speed,
   total,
   ratio,
-  goal,
-  noGoal,
   estimate,
 }: {
   up?: boolean;
   speed?: number;
   total?: number;
   ratio?: string;
-  goal: string;
-  noGoal: string;
   estimate?: Estimate;
 }) {
   const Icon = up ? ArrowUp : ArrowDown;
   const [value, unit] = (speed == null ? "—" : fmtSpeed(speed)).split(" ");
   const { first_secs: first, all_secs: all } = estimate ?? {};
+  const nothing = up ? "No targets pending" : "No downloads pending";
   const noWait =
-    estimate?.pending === 0 ? noGoal : first === null ? "Stalled" : null;
+    estimate?.pending === 0 ? nothing : first === null ? "Stalled" : null;
   return (
     <Card
       variant="tinted"
@@ -723,7 +710,9 @@ function SpeedCard({
           <p className="leading-tight whitespace-normal opacity-75">{noWait}</p>
         ) : (
           <>
-            <h3 className="font-medium opacity-75">{goal}</h3>
+            <h3 className="font-medium opacity-75">
+              {up ? "Reaches target in" : "Finishes in"}
+            </h3>
             {/* The whole bar is the wait for all of them, the lit part the wait for the first. */}
             <Progress
               aria-hidden="true"
@@ -933,8 +922,6 @@ function SortableHead({
 
 interface TorrentProps {
   t: Torrent;
-  /** Its words are highlighted in the name. */
-  search: string;
   onOpen: (id: string, range?: boolean) => void;
   /** Toggles it; `range` takes in every row since the last one toggled. */
   onSelect: (id: string, range?: boolean) => void;
@@ -1030,7 +1017,6 @@ const quiet = (bps?: number | null) => (bps ? "" : "text-muted-foreground");
 
 const TorrentRow = memo(function TorrentRow({
   t,
-  search,
   onOpen,
   onSelect,
   selected,
@@ -1055,7 +1041,7 @@ const TorrentRow = memo(function TorrentRow({
                   title={t.name}
                   className="block max-w-full truncate rounded-sm text-left font-semibold"
                 >
-                  <Highlight text={t.name} search={search} />
+                  <Highlight text={t.name} />
                 </button>
                 <div className="mt-0.5 flex items-center gap-3">
                   <PresetPill color={presetColor} name={presetName} />
@@ -1141,18 +1127,14 @@ function Swarm({ t, className }: { t: Torrent; className?: string }) {
 }
 
 /** The overlay makes the whole row tappable without nesting the menu in a button. */
-function NameButton({
-  t,
-  search,
-  onOpen,
-}: Pick<TorrentProps, "t" | "search" | "onOpen">) {
+function NameButton({ t, onOpen }: Pick<TorrentProps, "t" | "onOpen">) {
   return (
     <button
       type="button"
       onClick={(e) => onOpen(t.id, e.shiftKey)}
       className="line-clamp-1 w-full min-w-0 flex-1 text-left font-semibold break-words max-md:break-all md:line-clamp-2 outline-none after:absolute after:inset-0 after:-outline-offset-2 after:outline-ring focus-visible:after:outline-2"
     >
-      <Highlight text={t.name} search={search} />
+      <Highlight text={t.name} />
     </button>
   );
 }
@@ -1160,7 +1142,6 @@ function NameButton({
 /** Three lines. Running torrents show live speeds where the others say why they wait. */
 const PhoneItem = memo(function PhoneItem({
   t,
-  search,
   onOpen,
   onSelect,
   selected,
@@ -1180,7 +1161,7 @@ const PhoneItem = memo(function PhoneItem({
       )}
     >
       <div className="flex items-center gap-2">
-        <NameButton t={t} search={search} onOpen={onOpen} />
+        <NameButton t={t} onOpen={onOpen} />
         <div className="relative z-10 -my-2 -mr-2">
           {selected === undefined ? (
             <TorrentActions t={t} onSelect={onSelect} />
@@ -1225,7 +1206,6 @@ const PhoneItem = memo(function PhoneItem({
 /** Two lines in fixed columns, so each figure lines up down the list. */
 const TabletItem = memo(function TabletItem({
   t,
-  search,
   onOpen,
   onSelect,
   selected,
@@ -1244,7 +1224,7 @@ const TabletItem = memo(function TabletItem({
     >
       <SelectTile t={t} selected={selected} onSelect={onSelect} />
       <div className="min-w-0 text-sm whitespace-normal">
-        <NameButton t={t} search={search} onOpen={onOpen} />
+        <NameButton t={t} onOpen={onOpen} />
         <div className="mt-0.5 flex min-w-0 items-center gap-x-3 text-xs text-muted-foreground tabular-nums">
           <span className="shrink-0">{describe(t).label}</span>
           <PresetPill

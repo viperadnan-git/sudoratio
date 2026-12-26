@@ -1,6 +1,6 @@
 //! Public-API impl block for [`Engine`]. The struct itself lives in [`crate::state`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
@@ -1238,7 +1238,7 @@ impl Engine {
                 .sum(),
             ..Default::default()
         };
-        let mut work: HashMap<String, (Vec<_>, Vec<_>)> = HashMap::new();
+        let mut work: HashMap<String, (Vec<_>, BTreeMap<_, _>)> = HashMap::new();
         for r in self.torrents.iter() {
             let e = r.value();
             if preset_id.is_some_and(|id| *e.preset_id.read() != id) {
@@ -1258,7 +1258,7 @@ impl Engine {
                 if state.is_active() {
                     active.push(left);
                 } else {
-                    queued.push(((e.queue_position(), r.key().0), left));
+                    queued.insert((e.queue_position(), r.key().0), left);
                 }
             }
             match state {
@@ -1274,13 +1274,9 @@ impl Engine {
             st.upload_speed += up;
             st.download_speed += down;
         }
-        for (id, (active, mut queued)) in work {
-            let slots = self
-                .presets
-                .get(&id)
-                .map_or(1, |p| p.policy.load().max_active_torrents);
-            queued.sort_unstable_by_key(|&(place, _)| place);
-            let queued: Vec<_> = queued.into_iter().map(|(_, w)| w).collect();
+        for (id, (active, queued)) in work {
+            let slots = scheduler::slots::cap_for_preset(self, &id);
+            let queued: Vec<_> = queued.into_values().collect();
             st.estimates.add_preset(slots, &active, &queued);
         }
         st
