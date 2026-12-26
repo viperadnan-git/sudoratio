@@ -1,7 +1,7 @@
 // Fetch wrapper that injects Authorization: Bearer <hex> on every request.
 // On 401, clears the token (and opens /login, which returns here after sign-in).
 
-import { getApiUrl } from "@/lib/api-url";
+import { apiUrlChanged, getApiUrl } from "@/lib/api-url";
 import { clearToken, getToken } from "@/lib/auth";
 
 export class ApiError extends Error {
@@ -56,6 +56,9 @@ export async function api<T = unknown>(
   path: string,
   opts: ApiOptions = {},
 ): Promise<T> {
+  if (apiUrlChanged()) {
+    throw new Error("The API URL changed in another tab. Reload this page");
+  }
   const token = getToken();
   const headers: Record<string, string> = {
     accept: "application/json",

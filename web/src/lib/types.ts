@@ -133,7 +133,8 @@ export interface SeedingStatus {
   downloaded: number;
   size: number;
   left: number;
-  estimates: { target: Estimate; download: Estimate };
+  /** Missing from older servers, which the API URL setting can point at. */
+  estimates?: { target: Estimate; download: Estimate };
 }
 
 export interface SystemUsage {

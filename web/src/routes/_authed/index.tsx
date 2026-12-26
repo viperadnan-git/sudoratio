@@ -3,7 +3,6 @@ import {
   Link,
   redirect,
   useNavigate,
-  useRouter,
 } from "@tanstack/react-router";
 import {
   ArrowDown,
@@ -181,7 +180,7 @@ function TorrentsPage() {
     status,
     sort: sortKey,
     desc,
-    query: search = "",
+    query = "",
   } = Route.useSearch();
   const activeId = useActivePreset();
   const { data: presets } = usePresets();
@@ -209,18 +208,30 @@ function TorrentsPage() {
       replace: true,
       resetScroll: false,
     });
+  const [search, setSearch] = useState(query);
   // Redrawing every row must not hold up typing.
   const highlight = useDeferredValue(search);
   const searchInput = useRef<HTMLInputElement>(null);
-  const router = useRouter();
-  // The input keeps its own text, because the URL updates too late to control it.
-  // This follows outside changes; `latestLocation` is never behind the typing.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the URL's search changes
+  // The URL follows once typing pauses: Safari throws after too many history updates.
+  const written = useRef(query);
   useEffect(() => {
-    const { query = "" } = router.latestLocation.search as { query?: string };
-    const input = searchInput.current;
-    if (input && input.value !== String(query)) input.value = String(query);
-  }, [search, router]);
+    if (search === written.current) return;
+    const timer = setTimeout(() => {
+      written.current = search;
+      navigate({
+        search: (s) => ({ ...s, query: search || undefined }),
+        replace: true,
+        resetScroll: false,
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search, navigate]);
+  // Any other change to the URL, such as Back, replaces the text.
+  useEffect(() => {
+    if (query === written.current) return;
+    written.current = query;
+    setSearch(query);
+  }, [query]);
   useEffect(
     () =>
       onShortcut("search", () => {
@@ -409,10 +420,8 @@ function TorrentsPage() {
                   type="search"
                   aria-keyshortcuts={SHORTCUTS.search.aria}
                   autoComplete="off"
-                  defaultValue={search}
-                  onChange={(e) =>
-                    setView({ query: e.currentTarget.value || undefined })
-                  }
+                  value={search}
+                  onChange={(e) => setSearch(e.currentTarget.value)}
                   placeholder="Search…"
                   aria-label="Search torrents by name"
                   // Clears the sticky header when the shortcut scrolls up to it.
@@ -485,6 +494,7 @@ function TorrentsPage() {
                 <Button
                   variant="secondary"
                   onClick={() => {
+                    setSearch("");
                     setView({ status: undefined, query: undefined });
                   }}
                 >
@@ -630,14 +640,14 @@ function SpeedCards({ stats }: { stats?: SeedingStatus }) {
         ratio={stats && fmtRatio(stats.uploaded, stats.size)}
         goal="Reaches target in"
         noGoal="No targets pending"
-        estimate={stats?.estimates.target}
+        estimate={stats?.estimates?.target}
       />
       <SpeedCard
         speed={stats?.download_speed}
         total={stats?.downloaded}
         goal="Finishes in"
         noGoal="No downloads pending"
-        estimate={stats?.estimates.download}
+        estimate={stats?.estimates?.download}
       />
     </>
   );

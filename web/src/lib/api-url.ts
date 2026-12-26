@@ -17,14 +17,21 @@ export function parseApiUrl(input: string): string | null {
   return url.origin + url.pathname.replace(/(\/api\/v1)?\/*$/, "");
 }
 
-/** Empty when the API is on the server that serves the UI. */
-export function getApiUrl(): string {
+function stored(): string {
   try {
     return localStorage.getItem(STORAGE_KEY) ?? "";
   } catch {
     return "";
   }
 }
+
+const loaded = stored();
+
+/** The server this page was loaded for. Empty when it is the one that serves the UI. */
+export const getApiUrl = () => loaded;
+
+/** Another tab switched servers: this page's data and the shared token no longer match. */
+export const apiUrlChanged = () => stored() !== loaded;
 
 /** Throws unless a sudoratio server answers there. Sends no token. */
 export async function checkApiUrl(url: string): Promise<void> {

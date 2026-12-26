@@ -12,6 +12,7 @@ import { ErrorPage, NotFoundPage } from "@/components/error-page";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { Spinner } from "@/components/ui/spinner";
+import { apiUrlChanged } from "@/lib/api-url";
 import { routeTree } from "./routeTree.gen";
 import "./styles.css";
 
@@ -40,6 +41,11 @@ declare module "@tanstack/react-router" {
     router: typeof router;
   }
 }
+
+// Fires only in the other tabs. Until they reload, `api` refuses to send anything.
+window.addEventListener("storage", () => {
+  if (apiUrlChanged()) window.location.reload();
+});
 
 const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("missing #root element");

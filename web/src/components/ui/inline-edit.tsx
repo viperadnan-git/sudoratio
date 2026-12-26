@@ -37,7 +37,9 @@ export function InlineEdit({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: only on mount
   useEffect(() => {
-    if (startInEditMode) ref.current?.select();
+    if (!startInEditMode) return;
+    ref.current?.focus();
+    ref.current?.select();
   }, []);
 
   return (
