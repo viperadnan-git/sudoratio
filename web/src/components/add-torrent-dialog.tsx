@@ -3,7 +3,7 @@ import { Check, ChevronDown, FileUp, TriangleAlert, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { ClientSelect } from "@/components/client-select";
-import { PresetDot } from "@/components/preset-chip";
+import { PresetIcon } from "@/components/preset-chip";
 import { PresetPickerDialog } from "@/components/preset-picker-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,20 +17,27 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldLabel,
+} from "@/components/ui/field";
+import {
   Item,
   ItemActions,
   ItemContent,
   ItemDescription,
+  ItemGroup,
+  ItemSeparator,
   ItemTitle,
 } from "@/components/ui/item";
-import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { useActivePreset } from "@/hooks/use-active-preset";
 import { ApiError, errorMessage } from "@/lib/api";
 import { effectiveClient, pinnedClient } from "@/lib/clients";
 import { fmtBytes } from "@/lib/format";
 import { PRESET_SWATCHES } from "@/lib/preset-colors";
-import { usePresetSelection } from "@/lib/preset-context";
 import {
   invalidateTorrents,
   useAddTorrent,
@@ -72,10 +79,10 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const qc = useQueryClient();
   const add = useAddTorrent();
-  const { activeId } = usePresetSelection();
+  const activeId = useActivePreset();
   const { data: presets } = usePresets();
   const { data: profiles } = useProfiles();
-  const initialPresetId = activeId !== "all" ? activeId : "default";
+  const initialPresetId = activeId ?? "default";
   const [presetId, setPresetId] = useState<string>(initialPresetId);
   /** Null follows the preset. */
   const [client, setClient] = useState<string | null>(null);
@@ -91,7 +98,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
     setDownloadBeforeSeed(false);
     setBusy(false);
     setClient(null);
-    setPresetId(activeId !== "all" ? activeId : "default");
+    setPresetId(initialPresetId);
   };
 
   const appendFiles = (incoming: FileList | File[]) => {
@@ -212,8 +219,9 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
           }}
         />
 
-        <button
+        <Button
           type="button"
+          variant="outline"
           onClick={() => inputRef.current?.click()}
           onDragEnter={(e) => {
             e.preventDefault();
@@ -231,14 +239,14 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
           }}
           disabled={busy}
           className={cn(
-            "flex w-full items-center justify-center gap-3 rounded-2xl border border-dashed border-input px-4 font-medium transition-colors hover:bg-accent disabled:opacity-50",
+            "h-auto w-full gap-3 rounded-2xl border-dashed px-4 active:scale-100",
             items.length === 0 ? "flex-col py-10" : "py-4",
             hover && "border-foreground bg-accent",
           )}
         >
           <FileUp aria-hidden="true" className="size-6" strokeWidth={1.75} />
           {items.length === 0 ? "Choose or drop .torrent files" : "Add more"}
-        </button>
+        </Button>
 
         {items.length > 0 && (
           <div className="rounded-2xl bg-muted">
@@ -254,26 +262,37 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <div className="divide-y rounded-2xl bg-muted">
-          <button
-            type="button"
-            onClick={() => setPickerOpen(true)}
-            disabled={busy}
-            className="flex min-h-14 w-full items-center gap-3 rounded-t-2xl px-4 text-left"
+        <ItemGroup role="group" className="gap-0 rounded-2xl bg-muted">
+          <Item
+            asChild
+            className="min-h-14 flex-nowrap gap-3 rounded-b-none border-0 px-4 py-0 text-left hover:bg-accent"
           >
-            <span className="flex-1 font-medium">Preset</span>
-            <PresetDot color={pickedPreset?.color ?? PRESET_SWATCHES[0].hex} />
-            <span className="truncate">{pickedPreset?.name ?? "Default"}</span>
-            <ChevronDown
-              aria-hidden="true"
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-          </button>
-          <div className="flex min-h-14 flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
-            <div className="min-w-0 flex-1">
-              <p className="font-medium">Client</p>
-              <p
-                className="mt-1 text-xs break-words text-muted-foreground"
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              disabled={busy}
+            >
+              <ItemContent>
+                <ItemTitle className="font-medium">Preset</ItemTitle>
+              </ItemContent>
+              <PresetIcon
+                color={pickedPreset?.color ?? PRESET_SWATCHES[0].hex}
+              />
+              <span className="truncate">
+                {pickedPreset?.name ?? "Default"}
+              </span>
+              <ChevronDown
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+            </button>
+          </Item>
+          <ItemSeparator className="my-0" />
+          <Item className="min-h-14 flex-col items-stretch gap-3 border-0 px-4 py-3 sm:flex-row sm:flex-nowrap sm:items-center">
+            <ItemContent className="min-w-0">
+              <ItemTitle className="font-medium">Client</ItemTitle>
+              <ItemDescription
+                className="line-clamp-none break-words"
                 aria-live="polite"
               >
                 {client
@@ -282,42 +301,46 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
                     ? `From the preset ${pickedPreset?.name}`
                     : "The default client"}
                 {client && (
-                  <button
+                  <Button
                     type="button"
+                    variant="link"
                     onClick={() => setClient(null)}
                     disabled={busy}
-                    className="rounded-sm text-foreground underline underline-offset-4"
+                    className="h-auto rounded-sm p-0 text-xs underline"
                   >
                     {fromPreset ? "Use the preset’s" : "Use the default"}
-                  </button>
+                  </Button>
                 )}
-              </p>
-            </div>
+              </ItemDescription>
+            </ItemContent>
             <ClientSelect
               value={client ?? presetClient?.id}
               onChange={(id) => setClient(id === presetClient?.id ? null : id)}
               disabled={busy}
               className="sm:w-68"
             />
-          </div>
-          <div className="flex min-h-14 items-center gap-3 px-4 py-2">
-            <Label
-              htmlFor="download-before-seed"
-              className="flex-1 flex-col items-start gap-1"
-            >
-              Download first
-              <span className="text-xs font-normal text-muted-foreground">
+          </Item>
+          <ItemSeparator className="my-0" />
+          <Field
+            orientation="horizontal"
+            className="min-h-14 gap-3 px-4 py-2 has-[>[data-slot=field-content]]:items-center"
+          >
+            <FieldContent>
+              <FieldLabel htmlFor="download-before-seed">
+                Download first
+              </FieldLabel>
+              <FieldDescription className="text-xs">
                 Simulate the download before seeding
-              </span>
-            </Label>
+              </FieldDescription>
+            </FieldContent>
             <Switch
               id="download-before-seed"
               checked={downloadBeforeSeed}
               onCheckedChange={setDownloadBeforeSeed}
               disabled={busy}
             />
-          </div>
-        </div>
+          </Field>
+        </ItemGroup>
 
         <PresetPickerDialog
           open={pickerOpen}

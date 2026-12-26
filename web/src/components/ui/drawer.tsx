@@ -4,7 +4,16 @@ import { isOnToast } from "@/components/ui/sonner";
 import { cn } from "@/lib/utils";
 
 /** The drawer around, with `close` unless it can't be dismissed. */
-const InsideDrawer = React.createContext<{ close?: () => void } | null>(null);
+const InsideDrawer = React.createContext<{
+  close?: () => void;
+  content: React.RefObject<HTMLDivElement | null>;
+} | null>(null);
+
+/** Keeps its speed to the end, so the last of a sheet doesn't creep off the screen. */
+const EXIT = { duration: 220, easing: "cubic-bezier(0.3, 0.5, 0.7, 0.9)" };
+/** The same for vaul's own animations, whose styles are outside every cascade layer. */
+const TIMING =
+  "[animation-duration:350ms]! data-[state=closed]:[animation-duration:220ms]! data-[state=closed]:[animation-timing-function:cubic-bezier(0.3,0.5,0.7,0.9)]!";
 
 function Drawer({
   onOpenChange,
@@ -13,13 +22,49 @@ function Drawer({
 }: React.ComponentProps<typeof DrawerPrimitive.Root>) {
   // A nested drawer must leave the page's scroll lock to the one under it.
   const nested = React.useContext(InsideDrawer) !== null;
-  const close = dismissible ? () => onOpenChange?.(false) : undefined;
+  const content = React.useRef<HTMLDivElement>(null);
+  const leaving = React.useRef(false);
+
+  // Closing renders the page again, which can hold up an animation that starts with it. So a
+  // bottom sheet slides out first, and closes once it is off the screen.
+  const close = async () => {
+    const sheet = content.current;
+    if (leaving.current) return;
+    if (sheet?.dataset.vaulDrawerDirection === "bottom") {
+      leaving.current = true;
+      // The portal puts both straight into the body, the overlay first.
+      const overlay = sheet.previousElementSibling as HTMLElement | null;
+      const options = {
+        ...EXIT,
+        duration: matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? 0
+          : EXIT.duration,
+        fill: "forwards",
+      } as const;
+      // From where it is now to just below the screen; a partly open sheet is already moved down.
+      const shift = Number.parseFloat(
+        getComputedStyle(sheet).translate.split(" ")[1] ?? "0",
+      );
+      const y = shift + window.innerHeight - sheet.getBoundingClientRect().top;
+      overlay?.animate({ opacity: 0 }, options);
+      // Rejects when the sheet is removed meanwhile.
+      await sheet
+        .animate({ translate: `0 ${y}px` }, options)
+        .finished.catch(() => {});
+      leaving.current = false;
+      for (const el of [sheet, overlay]) {
+        if (el) el.style.animation = "none";
+      }
+    }
+    onOpenChange?.(false);
+  };
+
   return (
-    <InsideDrawer value={{ close }}>
+    <InsideDrawer value={{ close: dismissible ? close : undefined, content }}>
       <DrawerPrimitive.Root
         data-slot="drawer"
         nested={nested}
-        onOpenChange={onOpenChange}
+        onOpenChange={(open) => (open ? onOpenChange?.(true) : close())}
         dismissible={dismissible}
         // Vaul drops a drag that began as a scroll or sideways; `useSheetDrag` does it all.
         handleOnly
@@ -56,6 +101,7 @@ function DrawerOverlay({
       data-slot="drawer-overlay"
       className={cn(
         "fixed inset-0 z-50 bg-black/40 backdrop-blur-md",
+        TIMING,
         className,
       )}
       {...props}
@@ -72,9 +118,10 @@ function atTop(target: Element, drawer: Element) {
   return true;
 }
 
-const SETTLE = "0.5s cubic-bezier(0.32, 0.72, 0, 1)";
+const SETTLE = "0.35s cubic-bezier(0.32, 0.72, 0, 1)";
 
 function settle(drawer: HTMLElement, expand: boolean) {
+  delete drawer.dataset.dragged;
   if (expand) delete drawer.dataset.partial;
   drawer.style.transition = `transform ${SETTLE}, translate ${SETTLE}, padding ${SETTLE}, border-radius ${SETTLE}`;
   drawer.style.transform = "translate3d(0, 0, 0)";
@@ -101,13 +148,13 @@ function useSheetDrag() {
     const d = drag.current;
     const drawer = e.currentTarget;
     drag.current = null;
-    delete drawer.dataset.dragged;
     if (!d?.start) return;
     const speed = d.distance / (e.timeStamp - d.start.time);
     const lifted = e.type === "touchend";
     // A flick that mostly scrolled must not close it.
     const flicked = speed > 0.4 && d.distance > d.y - d.touchedAt;
     if (lifted && (flicked || d.distance > drawer.offsetHeight / 4)) {
+      // Still marked as dragged, so its corners stay round on the way out.
       return close?.();
     }
     settle(drawer, lifted && d.distance < -d.room / 8);
@@ -150,7 +197,7 @@ function useSheetDrag() {
         return;
       }
       d.distance = Math.max(-d.room, y - d.start.y);
-      drawer.style.transition = "none";
+      drawer.style.transition = `border-radius ${SETTLE}`;
       drawer.style.transform = `translate3d(0, ${d.distance}px, 0)`;
     },
     onTouchEnd: end,
@@ -180,10 +227,12 @@ function DrawerContent({
     <DrawerPortal data-slot="drawer-portal">
       <DrawerOverlay />
       <DrawerPrimitive.Content
+        ref={React.useContext(InsideDrawer)?.content}
         data-slot="drawer-content"
         data-partial={partial ? "" : undefined}
         className={cn(
           "group/drawer-content fixed z-50 flex flex-col overflow-hidden panel text-sm text-popover-foreground outline-none",
+          TIMING,
           "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:h-dvh data-[vaul-drawer-direction=bottom]:rounded-t-3xl",
           // The wider exit clears the gap beside the panel. Hashes and URLs stay selectable.
           "data-[vaul-drawer-direction=right]:inset-y-3 data-[vaul-drawer-direction=right]:right-3 data-[vaul-drawer-direction=right]:w-[min(560px,calc(100%-1.5rem))] data-[vaul-drawer-direction=right]:rounded-3xl data-[vaul-drawer-direction=right]:select-text! data-[vaul-drawer-direction=right]:[--initial-transform:calc(100%+0.75rem)]",

@@ -12,6 +12,7 @@ use crate::announce::identity::AnnounceIdentities;
 use crate::announce::route::Route;
 use crate::bandwidth::BandwidthDispatcher;
 use crate::config::EngineConfig;
+use crate::estimate::finite;
 use crate::profile::{generate_key, generate_peer_id, ClientProfileSpec, PeerId};
 use crate::scheduler::delay_queue::DelayQueue;
 use crate::torrent::TorrentEntry;
@@ -129,6 +130,12 @@ impl Engine {
         let snap = e.snapshot();
         let uploaded_total = e.uploaded();
         let n = snap.announce_count;
+        let work = self.work_left(id, e);
+        let eta_secs = match snap.state {
+            TorrentState::Downloading => finite(work.download),
+            TorrentState::Seeding => work.target.and_then(finite),
+            _ => None,
+        };
         Torrent {
             id,
             info_hash: e.info_hash.as_ref().map(|s| s.to_string()),
@@ -156,6 +163,7 @@ impl Engine {
                 .then_some(snap.last_min_interval_seconds),
             last_announced_at: (snap.last_successful_announce_unix_ms > 0)
                 .then_some(snap.last_successful_announce_unix_ms),
+            eta_secs,
             next_announce_at: (snap.state.is_active() && snap.next_announce_unix_ms > 0)
                 .then_some(snap.next_announce_unix_ms),
             tracker_failing: e.tracker_failing(),

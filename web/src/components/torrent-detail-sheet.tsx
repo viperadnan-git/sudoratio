@@ -1,5 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Fingerprint,
+  X,
+} from "lucide-react";
 import {
   memo,
   type RefObject,
@@ -15,6 +24,7 @@ import { PresetPill } from "@/components/preset-pill";
 import { RatioBadge } from "@/components/ratio-badge";
 import { TorrentActions, useTorrentDialog } from "@/components/torrent-actions";
 import { TorrentStatusBadge } from "@/components/torrent-status-badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,21 +34,39 @@ import {
 } from "@/components/ui/collapsible";
 import {
   Drawer,
+  DrawerClose,
   DrawerContent,
   DrawerDescription,
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+} from "@/components/ui/item";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLast } from "@/hooks/use-last";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { previousSuccesses, sinceLast } from "@/lib/announces";
 import { labelOf, pinnedClient } from "@/lib/clients";
-import { fmtEta, secondsLeft } from "@/lib/eta";
 import {
   downloadProgress,
   fmtBytes,
+  fmtCount,
   fmtDuration,
   fmtPercent,
   fmtRatio,
@@ -53,6 +81,7 @@ import {
 } from "@/lib/queries";
 import { torrentRatio } from "@/lib/ratio";
 import type { AnnounceTrace, Preset, Torrent } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface Props {
   infoHash: string | null;
@@ -70,21 +99,13 @@ export function TorrentDetailSheet({ infoHash, onClose }: Props) {
       onOpenChange={(v) => !v && onClose()}
     >
       <DrawerContent partial>
-        {shown && (
-          <TorrentDetail key={shown} infoHash={shown} onClose={onClose} />
-        )}
+        {shown && <TorrentDetail key={shown} infoHash={shown} />}
       </DrawerContent>
     </Drawer>
   );
 }
 
-function TorrentDetail({
-  infoHash,
-  onClose,
-}: {
-  infoHash: string;
-  onClose: () => void;
-}) {
+function TorrentDetail({ infoHash }: { infoHash: string }) {
   const torrent = useTorrent(infoHash);
   const presets = usePresets();
   const scroller = useRef<HTMLDivElement>(null);
@@ -108,7 +129,7 @@ function TorrentDetail({
                   to="/config"
                   search={{ preset: preset.id }}
                   title="Open preset settings"
-                  className="rounded-sm underline-offset-4 hover:underline"
+                  className="flex rounded-sm underline-offset-4 hover:underline"
                 >
                   <PresetPill color={preset.color} name={preset.name} />
                 </Link>
@@ -116,23 +137,17 @@ function TorrentDetail({
               {t && t.state !== "downloading" && (
                 <span className="text-xs tabular-nums">{fmtBytes(t.size)}</span>
               )}
-              {t?.download_before_seed && (
-                <span className="text-xs">Downloads first</span>
-              )}
             </div>
           </DrawerDescription>
         </div>
         {/* Centres the buttons on the title's first line. */}
         <div className="-mt-1.5 -mr-1.5 flex gap-1">
           {t && <TorrentActions t={t} />}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Close"
-          >
-            <X />
-          </Button>
+          <DrawerClose asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Close">
+              <X />
+            </Button>
+          </DrawerClose>
         </div>
       </DrawerHeader>
 
@@ -143,21 +158,11 @@ function TorrentDetail({
         {t && (
           <div className="space-y-7">
             <Goal t={t} preset={preset} />
-            <Metrics t={t} />
-            <ClientSection t={t} preset={preset} />
-            {t.info_hash && (
-              <section>
-                <SectionTitle>Info hash</SectionTitle>
-                <div className="mt-2 flex items-center gap-2 rounded-2xl bg-muted py-1.5 pr-1.5 pl-4">
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs">
-                    {t.info_hash}
-                  </code>
-                  <CopyButton value={t.info_hash} label="info hash" />
-                </div>
-              </section>
-            )}
-            <Trackers t={t} />
-            <Announces infoHash={infoHash} scroller={scroller} />
+            <div className="space-y-4">
+              <Metrics t={t} />
+              <ClientRow t={t} preset={preset} />
+            </div>
+            <DetailTabs t={t} scroller={scroller} />
           </div>
         )}
       </div>
@@ -169,7 +174,8 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <h3 className="text-base font-medium">{children}</h3>;
 }
 
-function ClientSection({ t, preset }: { t: Torrent; preset: Preset | null }) {
+/** The client it announces as, and why; opens the dialog to change it. */
+function ClientRow({ t, preset }: { t: Torrent; preset: Preset | null }) {
   const { data: profiles } = useProfiles();
   const { setDialog, dialog } = useTorrentDialog([t]);
   if (!t.client) return null;
@@ -181,23 +187,90 @@ function ClientSection({ t, preset }: { t: Torrent; preset: Preset | null }) {
       ? "Chosen for this torrent"
       : pinnedClient(preset ?? undefined, profiles)
         ? `From the preset ${preset?.name}`
-        : "The default client";
+        : "Default client";
   return (
-    <section>
-      <SectionTitle>Client</SectionTitle>
-      <div className="mt-2 flex items-center gap-2 rounded-2xl bg-muted py-2 pr-2 pl-4">
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium tabular-nums">
-            {labelOf(t.client, profiles)}
-          </p>
-          <p className="text-xs text-muted-foreground">{source}</p>
-        </div>
-        <Button size="sm" variant="ghost" onClick={() => setDialog("client")}>
-          Change
-        </Button>
-      </div>
+    <>
+      <Item
+        asChild
+        variant="muted"
+        className="flex-nowrap gap-3 text-left hover:bg-accent"
+      >
+        <button type="button" onClick={() => setDialog("client")}>
+          <Fingerprint
+            aria-hidden="true"
+            className="size-5 shrink-0 text-muted-foreground"
+          />
+          <ItemContent className="min-w-0 gap-0 wrap-anywhere sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
+            <ItemTitle className="line-clamp-none block font-medium tabular-nums">
+              <span className="sr-only">Change client: </span>
+              {labelOf(t.client, profiles)}
+            </ItemTitle>
+            <ItemDescription className={cn(missing && "text-warn")}>
+              {source}
+            </ItemDescription>
+          </ItemContent>
+          <ChevronRight
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+        </button>
+      </Item>
       {dialog}
-    </section>
+    </>
+  );
+}
+
+/* ───────────────────────────── tabs ─────────────────────────────── */
+
+function DetailTabs({
+  t,
+  scroller,
+}: {
+  t: Torrent;
+  scroller: RefObject<HTMLDivElement | null>;
+}) {
+  const announces = useTorrentAnnounces(t.id);
+  return (
+    <Tabs defaultValue="announces">
+      <TabsList
+        variant="line"
+        aria-label="Torrent details"
+        className="w-full justify-start gap-4 border-b px-0"
+      >
+        <TabsTrigger value="announces">
+          Announces
+          <span className="text-xs tabular-nums opacity-70">
+            {fmtCount(announces.total)}
+          </span>
+        </TabsTrigger>
+        <TabsTrigger value="info">Info</TabsTrigger>
+      </TabsList>
+      <TabsContent value="announces" className="mt-2">
+        <Announces {...announces} scroller={scroller} />
+      </TabsContent>
+      <TabsContent value="info" className="mt-3 space-y-6">
+        {t.info_hash && (
+          <section>
+            <div className="flex items-center justify-between gap-3">
+              <SectionTitle>Info hash</SectionTitle>
+              {t.download_before_seed && (
+                <Badge variant="secondary" className="[&>svg]:text-signal">
+                  <ArrowDown aria-hidden="true" />
+                  Downloads first
+                </Badge>
+              )}
+            </div>
+            <CopyRow
+              value={t.info_hash}
+              label="info hash"
+              variant="muted"
+              className="mt-2"
+            />
+          </section>
+        )}
+        <Trackers t={t} />
+      </TabsContent>
+    </Tabs>
   );
 }
 
@@ -256,20 +329,20 @@ function GoalCaption({
   target: number;
   children: React.ReactNode;
 }) {
-  const left = secondsLeft(t, target);
   const downloading = t.state === "downloading";
+  const hasGoal = downloading || (t.state === "seeding" && target > 0);
   return (
     <p className="mt-2 flex flex-wrap justify-between gap-x-4 text-muted-foreground tabular-nums">
       <span>{children}</span>
-      {left !== null && (
+      {hasGoal && (
         <span>
-          {left === 0
-            ? downloading
-              ? "Done"
-              : "Target reached"
-            : left === Infinity
-              ? "Stalled"
-              : `${downloading ? "Done" : "Target"} in ${fmtEta(left)}`}
+          {t.eta_secs == null
+            ? "Stalled"
+            : t.eta_secs > 0
+              ? `${downloading ? "Done" : "Target"} in ${fmtDuration(t.eta_secs)}`
+              : downloading
+                ? "Done"
+                : "Target reached"}
         </span>
       )}
     </p>
@@ -344,7 +417,7 @@ function Trackers({ t }: { t: Torrent }) {
         <p className="mt-2 text-muted-foreground">No HTTP trackers</p>
       ) : (
         <Collapsible className="mt-2 overflow-hidden rounded-2xl bg-muted">
-          <TrackerUrl url={current} />
+          <CopyRow value={current} label="tracker URL" />
           {count > 0 && (
             <>
               <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between border-t px-4 text-left text-muted-foreground transition-colors hover:bg-accent -outline-offset-2">
@@ -365,7 +438,7 @@ function Trackers({ t }: { t: Torrent }) {
                     <ul className="divide-y">
                       {urls.map((url) => (
                         <li key={url}>
-                          <TrackerUrl url={url} />
+                          <CopyRow value={url} label="tracker URL" />
                         </li>
                       ))}
                     </ul>
@@ -380,25 +453,36 @@ function Trackers({ t }: { t: Torrent }) {
   );
 }
 
-function TrackerUrl({ url }: { url: string }) {
+function CopyRow({
+  value,
+  label,
+  className,
+  ...props
+}: { value: string; label: string } & React.ComponentProps<typeof Item>) {
   return (
-    <div className="flex items-center gap-2 py-1.5 pr-1.5 pl-4">
-      <code className="min-w-0 flex-1 font-mono text-xs break-all">{url}</code>
-      <CopyButton value={url} label="tracker URL" />
-    </div>
+    <Item
+      className={cn("flex-nowrap gap-2 border-0 py-1.5 pr-1.5 pl-4", className)}
+      {...props}
+    >
+      <ItemContent className="min-w-0">
+        <code className="font-mono text-xs break-all">{value}</code>
+      </ItemContent>
+      <ItemActions>
+        <CopyButton value={value} label={label} />
+      </ItemActions>
+    </Item>
   );
 }
 
 /* ───────────────────────────── announces ─────────────────────────── */
 
 function Announces({
-  infoHash,
+  items,
+  history,
   scroller,
-}: {
-  infoHash: string;
+}: ReturnType<typeof useTorrentAnnounces> & {
   scroller: RefObject<HTMLDivElement | null>;
 }) {
-  const { items, total, history } = useTorrentAnnounces(infoHash);
   const { fetchNextPage, hasNextPage, isFetching, isError } = history;
   const end = useRef<HTMLDivElement>(null);
   const previous = useMemo(() => previousSuccesses(items), [items]);
@@ -417,16 +501,11 @@ function Announces({
   }, [canLoad, fetchNextPage, scroller]);
 
   return (
-    <section>
-      <div className="flex items-baseline justify-between">
-        <SectionTitle>Announces</SectionTitle>
-        <span className="text-muted-foreground tabular-nums">{total}</span>
-      </div>
-
+    <>
       {items.length > 0 ? (
         <ul
           aria-busy={isFetching}
-          className="mt-2 divide-y max-sm:-mx-5 max-sm:border-y sm:overflow-hidden sm:rounded-2xl sm:bg-muted"
+          className="divide-y max-sm:-mx-5 max-sm:border-y sm:overflow-hidden sm:rounded-2xl sm:bg-muted"
         >
           {items.map((a, i) => (
             <AnnounceLine
@@ -440,9 +519,11 @@ function Announces({
         </ul>
       ) : (
         !isError && (
-          <p className="mt-2 text-muted-foreground">
-            {history.isLoading ? "Loading announces…" : "No announces yet"}
-          </p>
+          <Empty className="py-6">
+            <EmptyDescription>
+              {history.isLoading ? "Loading announces…" : "No announces yet"}
+            </EmptyDescription>
+          </Empty>
         )
       )}
 
@@ -465,7 +546,7 @@ function Announces({
           </div>
         )
       )}
-    </section>
+    </>
   );
 }
 
@@ -543,23 +624,31 @@ const AnnounceLine = memo(function AnnounceLine({
 
         <CollapsibleContent className="space-y-5 border-t px-5 py-4 sm:px-4">
           {(a.error_code || a.error_message) && (
-            <p className="rounded-lg bg-destructive/14 px-3 py-2 break-words text-destructive">
-              {[a.error_code, a.error_message].filter(Boolean).join(": ")}
-            </p>
+            <Alert variant="destructive">
+              <AlertDescription className="wrap-anywhere">
+                {[a.error_code, a.error_message].filter(Boolean).join(": ")}
+              </AlertDescription>
+            </Alert>
           )}
 
           <div>
             <h4 className="mb-1.5 font-medium">Transfer</h4>
-            <table className="w-full text-right tabular-nums [&_td]:py-0.5 [&_th]:font-normal [&_th]:text-muted-foreground">
-              <thead className="text-xs">
-                <tr>
-                  <td />
-                  <th scope="col">Speed</th>
-                  <th scope="col">Since last</th>
-                  <th scope="col">Total</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table className="tabular-nums">
+              <TableHeader className="[&_tr]:border-0">
+                <TableRow className={TRANSFER_ROW}>
+                  <TableCell className={TRANSFER_CELL} />
+                  {["Speed", "Since last", "Total"].map((name) => (
+                    <TableHead
+                      key={name}
+                      scope="col"
+                      className={cn(TRANSFER_CELL, "h-auto font-normal")}
+                    >
+                      {name}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 <TransferRow
                   label="Uploaded"
                   since={up}
@@ -575,8 +664,8 @@ const AnnounceLine = memo(function AnnounceLine({
                   since={{ ...left, speed: null }}
                   total={params.left}
                 />
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
             <p className="mt-1.5 text-xs text-muted-foreground">
               {prev
                 ? `Previous successful announce: ${prevAgo}`
@@ -624,6 +713,10 @@ function fmtChange(bytes: number | null): string {
   return `${bytes > 0 ? "+" : "−"}${fmtBytes(Math.abs(bytes))}`;
 }
 
+/** A plain grid of figures: no lines, no hover, flush with the text around it. */
+const TRANSFER_ROW = "border-0 hover:bg-transparent";
+const TRANSFER_CELL = "px-0 py-0.5 text-right first:pl-0 last:pr-0";
+
 function TransferRow({
   label,
   since,
@@ -634,14 +727,19 @@ function TransferRow({
   total: number;
 }) {
   return (
-    <tr>
-      <th scope="row" className="text-left">
+    <TableRow className={TRANSFER_ROW}>
+      <TableHead
+        scope="row"
+        className={cn(TRANSFER_CELL, "h-auto text-left text-sm font-normal")}
+      >
         {label}
-      </th>
-      <td>{since.speed === null ? "—" : fmtSpeed(since.speed)}</td>
-      <td>{fmtChange(since.bytes)}</td>
-      <td>{fmtBytes(total)}</td>
-    </tr>
+      </TableHead>
+      <TableCell className={TRANSFER_CELL}>
+        {since.speed === null ? "—" : fmtSpeed(since.speed)}
+      </TableCell>
+      <TableCell className={TRANSFER_CELL}>{fmtChange(since.bytes)}</TableCell>
+      <TableCell className={TRANSFER_CELL}>{fmtBytes(total)}</TableCell>
+    </TableRow>
   );
 }
 

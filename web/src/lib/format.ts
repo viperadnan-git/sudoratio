@@ -13,8 +13,21 @@ function fmtUnits(n: number, base: number): string {
   return `${Number(v.toFixed(digits))} ${SIZE_UNITS[i]}`;
 }
 
-/** Sizes step by 1024, like torrent clients. */
-export const fmtBytes = (bytes?: number | null) => fmtUnits(bytes ?? 0, 1024);
+/**
+ * Sizes step by 1024, like torrent clients.
+ * `of` adds a total and puts both in its unit: 0.9 / 64 GB.
+ */
+export function fmtBytes(
+  bytes?: number | null,
+  { of }: { of?: number } = {},
+): string {
+  if (of === undefined) return fmtUnits(bytes ?? 0, 1024);
+  const unit = fmtUnits(of, 1024).split(" ")[1];
+  const size = 1024 ** SIZE_UNITS.indexOf(unit);
+  const fmt = (n: number) =>
+    Number((n / size).toFixed(n / size >= 100 ? 0 : 1));
+  return `${fmt(bytes ?? 0)} / ${fmt(of)} ${unit}`;
+}
 
 /** Speeds step by 1000, like the KB/s limits in a preset. */
 export const fmtSpeed = (bps?: number | null) =>
@@ -29,15 +42,24 @@ export function fmtCount(n?: number | null): string {
 }
 
 const TIME_UNITS = [
+  ["y", 31_536_000],
   ["d", 86_400],
   ["h", 3_600],
   ["m", 60],
   ["s", 1],
 ] as const;
 
-/** The two largest units, without zeros: 45s, 2m3s, 30m, 1h5m, 3d4h. */
-export function fmtDuration(seconds: number): string {
+/**
+ * The two largest units, without zeros: 45s, 2m3s, 30m, 1h5m, 3d4h, 2y40d.
+ * `rounded` gives one unit, for waits that are only a guess: 45s, 90m, 9h, 6d, 3y.
+ */
+export function fmtDuration(seconds: number, { rounded = false } = {}): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (rounded) {
+    const [unit, size] =
+      TIME_UNITS.find(([, size]) => seconds >= 2 * size) ?? TIME_UNITS[4];
+    return `${Math.round(seconds / size)}${unit}`;
+  }
   const s = Math.ceil(seconds);
   const i = TIME_UNITS.findIndex(([, size]) => s >= size);
   if (i < 0) return "0s";
@@ -61,6 +83,7 @@ export function fmtRatio(
   const s = size ?? 0;
   if (s === 0) return "–";
   const ratio = u / s;
+  if (ratio >= 10_000) return compact.format(ratio);
   return ratio.toFixed(ratio >= 100 ? 0 : 2);
 }
 

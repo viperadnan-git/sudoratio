@@ -47,6 +47,11 @@ fn kb_to_bytes_per_sec(kb: u64) -> u64 {
     kb.saturating_mul(1000)
 }
 
+/// The middle of a preset's range, in bytes/s.
+pub(crate) fn typical_speed(min_kb: u64, max_kb: u64) -> u64 {
+    kb_to_bytes_per_sec(min_kb).midpoint(kb_to_bytes_per_sec(max_kb.max(min_kb)))
+}
+
 fn sample_speed_range(min: u64, max: u64) -> u64 {
     let max = max.max(min);
     if min == max {
@@ -386,6 +391,8 @@ mod tests {
     fn speeds_stay_in_their_range() {
         assert_eq!(kb_to_bytes_per_sec(150), 150_000);
         assert_eq!(sample_speed_range(500, 100), 500);
+        assert_eq!(typical_speed(100, 200), 150_000);
+        assert_eq!(typical_speed(500, 100), 500_000);
         assert_eq!(jittered(0, 0, 1000), 0);
         for _ in 0..200 {
             assert!((100..=200).contains(&sample_speed_range(100, 200)));

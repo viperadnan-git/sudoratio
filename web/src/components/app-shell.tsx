@@ -20,9 +20,9 @@ import {
   NavigationMenuLink,
   NavigationMenuList,
 } from "@/components/ui/navigation-menu";
+import { useActivePreset } from "@/hooks/use-active-preset";
 import { effectiveClient, pinnedClient } from "@/lib/clients";
 import { fmtSpeed } from "@/lib/format";
-import { usePresetSelection } from "@/lib/preset-context";
 import { usePresets, useProfiles, useStats } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -165,7 +165,7 @@ function HeaderSpeeds() {
  */
 function ClientChip({ className }: { className?: string }) {
   const { pathname, search } = useLocation();
-  const { activeId } = usePresetSelection();
+  const activeId = useActivePreset();
   const { data: presets } = usePresets();
   const { data: profiles } = useProfiles();
 
@@ -180,10 +180,7 @@ function ClientChip({ className }: { className?: string }) {
   const client = effectiveClient(preset, profiles);
   if (!client) return null;
 
-  const chip = cn(
-    "inline-flex h-10 min-w-0 items-center gap-2 rounded-full px-3 text-sm md:px-4",
-    className,
-  );
+  const chip = cn("min-w-0 shrink px-3 md:px-4", className);
   const name = (
     <span className="truncate">
       {client.name}{" "}
@@ -195,42 +192,44 @@ function ClientChip({ className }: { className?: string }) {
 
   if (preset && pinned) {
     return (
-      <Link
-        to="/config"
-        search={{ preset: preset.id }}
-        title={`Used by ${preset.name} torrents that don’t choose their own`}
-        className={cn(chip, "border")}
-        style={{
-          borderColor: preset.color,
-          background: `color-mix(in oklch, ${preset.color} 16%, transparent)`,
-        }}
-      >
-        <Pin
-          aria-hidden="true"
-          className="size-4 shrink-0"
-          style={{ color: preset.color }}
-        />
-        <span className="max-w-[16ch] shrink-0 truncate text-muted-foreground max-[1400px]:sr-only">
-          {preset.name} client
-        </span>
-        {name}
-      </Link>
+      <Button asChild variant="outline" className={chip}>
+        <Link
+          to="/config"
+          search={{ preset: preset.id }}
+          title={`Used by ${preset.name} torrents that don’t choose their own`}
+          style={{
+            borderColor: preset.color,
+            background: `color-mix(in oklch, ${preset.color} 16%, transparent)`,
+          }}
+        >
+          <Pin
+            aria-hidden="true"
+            className="size-4 shrink-0"
+            style={{ color: preset.color }}
+          />
+          <span className="max-w-[16ch] shrink-0 truncate text-muted-foreground max-[1400px]:sr-only">
+            {preset.name} client
+          </span>
+          {name}
+        </Link>
+      </Button>
     );
   }
   return (
-    <Link
-      to="/clients"
-      title="Used by presets and torrents that don’t choose their own"
-      className={cn(chip, "raised")}
-    >
-      <Fingerprint
-        aria-hidden="true"
-        className="size-4 shrink-0 text-muted-foreground"
-      />
-      <span className="shrink-0 text-muted-foreground max-[1400px]:sr-only">
-        Default client
-      </span>
-      {name}
-    </Link>
+    <Button asChild variant="secondary" className={chip}>
+      <Link
+        to="/clients"
+        title="Used by presets and torrents that don’t choose their own"
+      >
+        <Fingerprint
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        <span className="shrink-0 text-muted-foreground max-[1400px]:sr-only">
+          Default client
+        </span>
+        {name}
+      </Link>
+    </Button>
   );
 }

@@ -40,7 +40,7 @@
 	--text-4xl: 2.125rem;
 	--text-4xl--line-height: 1.1;
 
-	/* Enter on out, sheets on drawer. Exits use the same curve, shorter. */
+	/* Enter on out, sheets on drawer. Exits are shorter; bottom sheets have their own, in drawer.tsx. */
 	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 	--ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 

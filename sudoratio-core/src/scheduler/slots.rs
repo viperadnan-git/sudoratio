@@ -36,7 +36,7 @@ fn count_active_in_preset(inner: &Engine, preset_id: &str) -> usize {
         .count()
 }
 
-fn cap_for_preset(inner: &Engine, preset_id: &str) -> usize {
+pub(crate) fn cap_for_preset(inner: &Engine, preset_id: &str) -> usize {
     inner
         .presets
         .get(preset_id)
@@ -357,6 +357,7 @@ pub(crate) mod tests {
         );
         let stats = engine.stats().await;
         assert_eq!((stats.active_torrents, stats.waiting_torrents), (1, 0));
+        assert_eq!(stats.stopped_torrents, 3);
         engine.shutdown().await;
     }
 

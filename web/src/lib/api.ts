@@ -1,6 +1,7 @@
 // Fetch wrapper that injects Authorization: Bearer <hex> on every request.
 // On 401, clears the token (and opens /login, which returns here after sign-in).
 
+import { apiUrlChanged, getApiUrl } from "@/lib/api-url";
 import { clearToken, getToken } from "@/lib/auth";
 
 export class ApiError extends Error {
@@ -55,6 +56,9 @@ export async function api<T = unknown>(
   path: string,
   opts: ApiOptions = {},
 ): Promise<T> {
+  if (apiUrlChanged()) {
+    throw new Error("The API URL changed in another tab. Reload this page");
+  }
   const token = getToken();
   const headers: Record<string, string> = {
     accept: "application/json",
@@ -73,7 +77,7 @@ export async function api<T = unknown>(
     }
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(getApiUrl() + path, {
     method: opts.method ?? "GET",
     headers,
     body,
@@ -87,9 +91,10 @@ export async function api<T = unknown>(
   });
 
   if (res.status === 401) {
-    if (!opts.skipAuthReset) {
+    const { pathname, search } = window.location;
+    // A request that outlives signing out must not reload the login page.
+    if (!opts.skipAuthReset && pathname !== "/login") {
       clearToken();
-      const { pathname, search } = window.location;
       window.location.replace(
         `/login?redirect=${encodeURIComponent(pathname + search)}`,
       );

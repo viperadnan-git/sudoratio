@@ -211,7 +211,9 @@ function ClientsPage() {
               <CardHeader>
                 <CardTitle>{shown.name}</CardTitle>
                 <CardAction>
-                  <Badge>{shown.hasBundled ? "Built in" : "Yours"}</Badge>
+                  <Badge variant="secondary">
+                    {shown.hasBundled ? "Built in" : "Yours"}
+                  </Badge>
                 </CardAction>
               </CardHeader>
               <ClientVariants

@@ -1,4 +1,5 @@
 import type { ClientProfileSummary, Preset } from "@/lib/types";
+import { escapeRegExp } from "@/lib/utils";
 
 type Profiles = ClientProfileSummary[] | undefined;
 
@@ -86,10 +87,7 @@ export function groupByClient(list: ClientProfileSummary[]): Client[] {
 /** Settings that inherit from version `from`, with that number in the User-Agent changed to `to`. */
 export const renumber = (settings: string, from: string, to: string) =>
   settings.replace(
-    new RegExp(
-      `(?<=[/ ])${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.])`,
-      "g",
-    ),
+    new RegExp(`(?<=[/ ])${escapeRegExp(from)}(?![\\w.])`, "g"),
     () => to,
   );
 

@@ -1,5 +1,6 @@
 import { Clock } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useNow } from "@/hooks/use-now";
 import { fmtDuration } from "@/lib/format";
@@ -49,21 +50,16 @@ function Countdown({
       className={cn("inline-flex flex-col items-end gap-1.5", className)}
       title="Next announce"
     >
-      <span
-        className={cn(
-          "-mx-2 inline-flex items-center gap-1 rounded-full px-2 tabular-nums",
-          soon && "bg-primary font-semibold text-primary-foreground",
-        )}
+      <Badge
+        variant={soon ? "default" : "ghost"}
+        className="-mx-2 h-auto gap-1 px-2 text-[length:inherit] tabular-nums"
       >
         <Clock
           aria-label="Next announce"
-          className={cn("size-3.5", !soon && "text-muted-foreground")}
+          className={cn(!soon && "text-muted-foreground")}
         />
-        {/* Fixed width: the icon stays put while digits come and go. */}
-        <span className="min-w-12 text-right">
-          {left <= 0 ? "Now" : fmtDuration(left / 1000)}
-        </span>
-      </span>
+        {left <= 0 ? "Now" : fmtDuration(left / 1000)}
+      </Badge>
       {interval && (
         <Progress
           aria-hidden="true"

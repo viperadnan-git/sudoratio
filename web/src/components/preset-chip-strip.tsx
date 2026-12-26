@@ -1,22 +1,36 @@
 // Filter chips: All + each preset. Scrolls sideways on phones, wraps from md up.
 
+import { useNavigate } from "@tanstack/react-router";
 import { ChipStrip, NewChip, PresetChip } from "@/components/preset-chip";
-import { usePresetSelection } from "@/lib/preset-context";
+import { useActivePreset } from "@/hooks/use-active-preset";
+import { rememberPreset } from "@/lib/last-preset";
 import { usePresets } from "@/lib/queries";
 
+/** Not a possible preset id: those are made of letters, digits and dashes. */
+const ALL = "*";
+
 export function PresetChipStrip({ onCreate }: { onCreate: () => void }) {
-  const { activeId, setActive } = usePresetSelection();
+  const navigate = useNavigate({ from: "/" });
+  const activeId = useActivePreset();
   const { data: presets } = usePresets();
 
   return (
     <ChipStrip
-      value={activeId}
-      onValueChange={setActive}
+      value={activeId ?? ALL}
+      onValueChange={(value) => {
+        const preset = value === ALL ? undefined : value;
+        rememberPreset(preset);
+        navigate({
+          search: (s) => ({ ...s, preset }),
+          replace: true,
+          resetScroll: false,
+        });
+      }}
       aria-label="Filter by preset"
     >
       <PresetChip
-        value="all"
-        active={activeId === "all"}
+        value={ALL}
+        active={!activeId}
         label="All"
         count={(presets ?? []).reduce(
           (sum, p) => sum + p.rollup.torrent_count,

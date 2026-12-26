@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
 
 import { useLast } from "@/hooks/use-last";
 
@@ -49,9 +50,9 @@ export function SaveConfirmDialog({
         </DialogHeader>
 
         {shown.length === 0 ? (
-          <p className="rounded-2xl bg-muted p-5 text-center text-muted-foreground">
-            No changes
-          </p>
+          <Empty className="rounded-2xl bg-muted p-5">
+            <EmptyDescription>No changes</EmptyDescription>
+          </Empty>
         ) : (
           <DiffList items={shown} />
         )}

@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
 import {
   Item,
   ItemContent,
@@ -54,9 +55,11 @@ export function PresetPickerDialog({
 
         <div className="-mx-2 max-h-[55vh] overflow-y-auto overscroll-contain scroll-fade space-y-1 p-0.5">
           {items.length === 0 && (
-            <p className="py-6 text-center text-muted-foreground">
-              {isLoading ? "Loading presets…" : "No other presets"}
-            </p>
+            <Empty className="py-6">
+              <EmptyDescription>
+                {isLoading ? "Loading presets…" : "No other presets"}
+              </EmptyDescription>
+            </Empty>
           )}
           {items.map((p) => {
             const active = p.id === selectedId;

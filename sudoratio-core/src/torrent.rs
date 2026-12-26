@@ -82,6 +82,26 @@ pub struct ClientProfileSummary {
     pub editable: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+pub struct Estimates {
+    /// Reaching the ratio target.
+    pub target: Estimate,
+    /// Finishing the download.
+    pub download: Estimate,
+}
+
+/// Covers active and queued torrents, at current speeds.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+pub struct Estimate {
+    pub pending: usize,
+    /// The pending ones that would never get there. Left out of the times.
+    pub stalled: usize,
+    /// Until the first one gets there. `None` when none is pending or all are stalled.
+    pub first_secs: Option<u64>,
+    /// Until the last one does.
+    pub all_secs: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SeedingStatus {
     pub running: bool,
@@ -97,23 +117,16 @@ pub struct SeedingStatus {
     pub downloading_torrents: usize,
     /// Waiting for a free slot (FIFO).
     pub waiting_torrents: usize,
+    pub stopped_torrents: usize,
     pub tracked_metainfo_torrents: usize,
     /// Active, but their trackers keep failing.
     pub attention_torrents: usize,
     /// Byte totals over every torrent, except `left`: active downloads only.
     pub uploaded: u64,
+    pub downloaded: u64,
     pub size: u64,
     pub left: u64,
-    /// Seconds, at current speeds, until the next seeding torrent reaches its ratio target, and
-    /// until the first and last downloads finish. `None` when there is nothing to wait for;
-    /// infinite, so `null` in JSON, when stalled.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_target_secs: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_done_secs: Option<f64>,
-    /// Leaves out stalled downloads unless all are.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub all_done_secs: Option<f64>,
+    pub estimates: Estimates,
 }
 
 /// Which torrents to list, and in what order.
@@ -122,7 +135,7 @@ pub struct SeedingStatus {
 pub struct TorrentQuery {
     pub preset_id: Option<String>,
     pub status: Option<TorrentStatusFilter>,
-    /// Part of the name, in any case.
+    /// Words that must all be in the name, in any order and case.
     pub search: String,
     pub sort: TorrentSort,
     pub desc: bool,
@@ -400,6 +413,10 @@ pub struct Torrent {
     /// When the next announce is due, in Unix ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_announce_at: Option<u64>,
+    /// Seconds, at the current speed, until the download finishes or, when seeding, the ratio
+    /// target is reached. `None` when stalled, not active or without a target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_secs: Option<u64>,
     /// Active, but every tracker has failed 5 times in a row. It keeps retrying.
     #[serde(default)]
     pub tracker_failing: bool,
