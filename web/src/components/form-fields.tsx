@@ -7,6 +7,9 @@
 import { Check } from "lucide-react";
 
 import { ClientSelect } from "@/components/client-select";
+import { CollapsibleSection } from "@/components/collapsible-section";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { CardDescription, CardTitle } from "@/components/ui/card";
 import {
   Field,
@@ -25,7 +28,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { clientLabel } from "@/lib/clients";
 import { useFieldContext } from "@/lib/form-contexts";
 import { isHexColor, PRESET_SWATCHES } from "@/lib/preset-colors";
@@ -175,12 +180,15 @@ export function InlineEditField({
   ariaLabel,
   className,
   disabled,
+  hint,
 }: {
   placeholder?: string;
   startInEditMode?: boolean;
   ariaLabel?: string;
   className?: string;
   disabled?: boolean;
+  /** The line below. An error takes its place, so nothing moves. */
+  hint: string;
 }) {
   const field = useFieldContext<string>();
   const isInvalid = useInvalid(field);
@@ -188,7 +196,7 @@ export function InlineEditField({
   // `*:w-full` on direct children, which would stretch the InlineEdit beyond
   // its content. We need it to hug the typed text instead.
   return (
-    <div data-invalid={isInvalid} className="inline-flex max-w-full flex-col">
+    <div data-invalid={isInvalid} className="flex flex-col items-start">
       <InlineEdit
         value={field.state.value}
         onChange={(v) => field.handleChange(v)}
@@ -197,8 +205,13 @@ export function InlineEditField({
         startInEditMode={startInEditMode}
         ariaLabel={ariaLabel}
         className={className}
+        invalid={isInvalid}
       />
-      {isInvalid && <FieldError errors={field.state.meta.errors} />}
+      {isInvalid ? (
+        <FieldError errors={field.state.meta.errors} className="pl-2 text-xs" />
+      ) : (
+        <p className="pl-2 text-xs text-muted-foreground">{hint}</p>
+      )}
     </div>
   );
 }
@@ -211,42 +224,42 @@ export function ColorPickerField({ disabled }: { disabled?: boolean }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
-          type="button"
+        <Button
+          size="icon"
           disabled={disabled}
           aria-label="Change preset colour"
-          className={cn(
-            "size-11 shrink-0 rounded-lg transition-transform hover:scale-105",
-          )}
+          className="size-11 rounded-lg hover:scale-105"
           style={{ background: value }}
         />
       </PopoverTrigger>
       <PopoverContent align="start" sideOffset={8} className="w-60 gap-3">
         <div className="grid grid-cols-4 justify-items-center gap-2">
-          {PRESET_SWATCHES.map((sw) => {
-            const active = value.toLowerCase() === sw.hex;
-            return (
-              <button
+          <ToggleGroup
+            type="single"
+            aria-label="Preset colour"
+            value={value.toLowerCase()}
+            onValueChange={(v) => v && field.handleChange(v)}
+            className="contents"
+          >
+            {PRESET_SWATCHES.map((sw) => (
+              <ToggleGroupItem
                 key={sw.hex}
-                type="button"
+                value={sw.hex}
                 aria-label={sw.label}
-                aria-pressed={active}
-                onClick={() => field.handleChange(sw.hex)}
-                className={cn(
-                  "relative inline-flex size-10 items-center justify-center rounded-lg transition-transform hover:scale-105",
-                )}
+                className="group/swatch size-10 rounded-lg px-0 transition-transform hover:scale-105 max-md:h-10"
                 style={{ background: sw.hex }}
               >
-                {active && <Check className="size-5 text-white drop-shadow" />}
-              </button>
-            );
-          })}
+                <Check className="size-5 text-white drop-shadow group-data-[state=off]/swatch:hidden" />
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
           <NativeColorTile
             value={value}
             onChange={(v) => field.handleChange(v)}
           />
         </div>
-        <div className="border-t pt-3">
+        <Separator />
+        <div>
           <FieldLabel
             htmlFor="preset-color-hex"
             className="mb-1.5 text-xs text-muted-foreground"
@@ -355,14 +368,23 @@ export function ProxyField() {
   const id = (part: string) => `${field.name}-${part}`;
 
   return (
-    <div className="px-4 py-5 md:px-5">
-      <CardTitle>Proxy</CardTitle>
-      <CardDescription className="mt-1">
-        {proxy.scheme
+    <CollapsibleSection
+      title="Proxy"
+      description={
+        proxy.scheme
           ? "Trackers see the proxy’s address. Connections to peers are off, so they can’t see yours."
-          : "Hides this server’s address from trackers."}
-      </CardDescription>
-      <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-[11rem_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+          : "Hides this server’s address from trackers."
+      }
+      badge={
+        proxy.scheme &&
+        (isValid ? (
+          <Badge variant="success">In use</Badge>
+        ) : (
+          <Badge variant="destructive">Check address</Badge>
+        ))
+      }
+    >
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-[11rem_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
         <Field className="col-span-2 gap-1.5 md:col-span-1">
           <FieldLabel htmlFor={id("type")}>Type</FieldLabel>
           <NativeSelect
@@ -432,6 +454,6 @@ export function ProxyField() {
           </>
         )}
       </div>
-    </div>
+    </CollapsibleSection>
   );
 }

@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowHeaders, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::Level;
 
@@ -102,7 +102,8 @@ pub fn build_router(state: Arc<AppState>, api_concurrency: usize) -> Router {
         .layer(CompressionLayer::new())
         .layer(ConcurrencyLimitLayer::new(api_concurrency.max(1)))
         .layer(trace)
-        .layer(CorsLayer::permissive())
+        // The UI can use a server on another origin. `*` would not cover `Authorization`.
+        .layer(CorsLayer::permissive().allow_headers(AllowHeaders::mirror_request()))
         .with_state(state)
 }
 

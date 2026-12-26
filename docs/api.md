@@ -26,7 +26,7 @@ An active torrent has `eta_secs`: seconds, at its current speed, until its downl
 | --- | --- |
 | `preset_id` | Only this preset |
 | `status` | `active`, `queued`, `stopped`, or `attention` (active, but its trackers keep failing) |
-| `search` | Part of the name, in any case |
+| `search` | Words, or parts of words, that must all be in the name, in any order and case |
 | `sort` | `queue` (default), `name`, `state`, `size`, `ratio`, `upload_speed`, `download_speed`, `seeders` or `next_announce` |
 | `desc` | `true` to reverse |
 | `offset`, `limit` | Page; 50 by default |

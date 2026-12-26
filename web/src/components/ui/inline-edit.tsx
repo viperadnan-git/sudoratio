@@ -1,14 +1,5 @@
-// Click-to-edit text field. Renders as plain text until activated, then swaps to a real
-// `<input>` for editing. Commits on Enter/blur, cancels on Escape. Tab/Enter/F2 activate.
-//
-// Pattern: toggle-based (separate display + edit nodes) — preferred over contenteditable
-// for accessibility (real input keyboard semantics, IME support, no Range/Selection
-// quirks). Refs:
-//   https://blog.logrocket.com/build-inline-editable-ui-react/
-//   https://www.emgoto.com/react-inline-edit/
-
 import { Pencil } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -18,129 +9,76 @@ export interface InlineEditProps {
   onChange: (v: string) => void;
   placeholder?: string;
   disabled?: boolean;
-  /** Auto-enter editing on mount (e.g. for a freshly-created draft). */
+  /** Start with the text selected (e.g. for a freshly-created draft). */
   startInEditMode?: boolean;
-  /** Validate before commit; falsy return = reject and revert. */
-  validate?: (v: string) => boolean;
-  /** Wrapper class — applies to both display and edit states. */
+  /** Sets the text style. Give the size for `md:` too, since `Input` has its own. */
   className?: string;
-  /** Override styling on the input (edit state). */
-  inputClassName?: string;
-  /** Override styling on the display button (idle state). */
-  textClassName?: string;
   ariaLabel?: string;
-  /** Show the pencil affordance icon. Default true. */
-  showAffordance?: boolean;
+  invalid?: boolean;
 }
 
+/**
+ * Text that is edited in place. It is always an input that looks like text, so nothing moves
+ * when editing starts. Enter finishes, Escape restores the text from before.
+ */
 export function InlineEdit({
   value,
   onChange,
-  placeholder = "Click to edit",
+  placeholder,
   disabled,
   startInEditMode = false,
-  validate,
   className,
-  inputClassName,
-  textClassName,
   ariaLabel = "Edit",
-  showAffordance = true,
+  invalid,
 }: InlineEditProps) {
-  const [editing, setEditing] = useState(startInEditMode);
-  const [local, setLocal] = useState(value);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const ref = useRef<HTMLInputElement>(null);
+  const before = useRef(value);
+  const id = useId();
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only on mount
   useEffect(() => {
-    if (!editing) setLocal(value);
-  }, [value, editing]);
+    if (startInEditMode) ref.current?.select();
+  }, []);
 
-  useEffect(() => {
-    if (editing && inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.select();
-    }
-  }, [editing]);
-
-  const commit = () => {
-    if (validate && !validate(local)) {
-      setLocal(value);
-      setEditing(false);
-      return;
-    }
-    if (local !== value) onChange(local);
-    setEditing(false);
-  };
-  const cancel = () => {
-    setLocal(value);
-    setEditing(false);
-  };
-
-  if (editing) {
-    // `field-sizing: content` makes the input auto-grow to fit its content (modern
-    // browsers); `size` is the legacy fallback. `min-w-[8ch]` enforces the minimum.
-    const charCount = Math.max(local.length, placeholder.length, 1);
-    return (
+  return (
+    <label
+      htmlFor={id}
+      className="group inline-flex h-9 max-w-full cursor-text items-center gap-2 rounded-lg px-2 transition-colors duration-200 focus-within:bg-accent hover:bg-accent has-disabled:cursor-not-allowed"
+    >
       <Input
-        ref={inputRef}
+        ref={ref}
+        id={id}
         type="text"
-        value={local}
-        size={charCount}
-        onChange={(e) => setLocal(e.currentTarget.value)}
-        onBlur={commit}
+        value={value}
+        // For browsers without `field-sizing`.
+        size={Math.max(value.length, placeholder?.length ?? 0, 1)}
+        onFocus={() => {
+          before.current = value;
+        }}
+        onChange={(e) => onChange(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter" || e.key === "Escape") {
             e.preventDefault();
-            commit();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            cancel();
+            if (e.key === "Escape") onChange(before.current);
+            e.currentTarget.blur();
           }
         }}
         placeholder={placeholder}
         disabled={disabled}
+        autoComplete="off"
         spellCheck={false}
         aria-label={ariaLabel}
+        aria-invalid={invalid}
         className={cn(
-          "h-9 w-auto max-w-full min-w-[8ch] px-2 [field-sizing:content]",
+          "h-full w-auto max-w-full rounded-none border-0 bg-transparent p-0 text-ellipsis outline-none [field-sizing:content]",
           className,
-          inputClassName,
         )}
       />
-    );
-  }
-
-  const display = value || placeholder;
-  const empty = !value;
-
-  return (
-    <button
-      type="button"
-      onClick={() => !disabled && setEditing(true)}
-      onKeyDown={(e) => {
-        if (disabled) return;
-        if (e.key === "Enter" || e.key === " " || e.key === "F2") {
-          e.preventDefault();
-          setEditing(true);
-        }
-      }}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      className={cn(
-        "group inline-flex h-9 max-w-full cursor-text items-center gap-2 rounded-lg px-2 text-left transition-colors",
-        "hover:bg-accent",
-        empty && "text-muted-foreground",
-        disabled && "cursor-not-allowed opacity-60",
-        className,
-        textClassName,
-      )}
-    >
-      <span className="truncate">{display}</span>
-      {showAffordance && !disabled && (
-        <Pencil
-          aria-hidden="true"
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
-      )}
-    </button>
+      <Pencil
+        aria-hidden="true"
+        className="size-3.5 shrink-0 text-muted-foreground transition-opacity duration-200 group-focus-within:opacity-0 group-has-disabled:opacity-0"
+      />
+    </label>
   );
 }

@@ -135,7 +135,7 @@ pub struct SeedingStatus {
 pub struct TorrentQuery {
     pub preset_id: Option<String>,
     pub status: Option<TorrentStatusFilter>,
-    /// Part of the name, in any case.
+    /// Words that must all be in the name, in any order and case.
     pub search: String,
     pub sort: TorrentSort,
     pub desc: bool,

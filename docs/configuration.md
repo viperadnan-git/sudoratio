@@ -32,6 +32,10 @@ These are saved to `config.json` and can be changed with `PATCH /api/v1/config`.
 
 The library is [reqwest](https://docs.rs/reqwest/latest/reqwest/struct.ClientBuilder.html).
 
+### API URL
+
+**Settings → Engine → Advanced → API URL** makes the web UI control another sudoratio server, such as one you are developing. It is saved in the browser, not on the server. Changing it signs you out, and the login page can switch back. A UI opened over HTTPS can't use an `http://` server, because browsers block it.
+
 ### Default client
 
 `default_client` is `deluge@2.2.0_2.1.3` until you change it on the Clients page, under Settings, or with the [API](api.md#changing-clients). It has no flag; the choice is saved in `config.json`. Presets and torrents that choose their own client don't use it.

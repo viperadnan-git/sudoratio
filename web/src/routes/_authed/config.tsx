@@ -4,6 +4,7 @@ import { Check, Cog, Copy, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
+import { CollapsibleSection } from "@/components/collapsible-section";
 import type { DiffListItem } from "@/components/diff-list";
 import { UnsavedGuard } from "@/components/discard-dialog";
 import { ExistingTorrentsChoice } from "@/components/existing-torrents-choice";
@@ -12,7 +13,7 @@ import {
   ChipStrip,
   NewChip,
   PresetChip,
-  PresetDot,
+  PresetIcon,
 } from "@/components/preset-chip";
 import { PresetDeleteDialog } from "@/components/preset-delete-dialog";
 import { PresetPolicyFields, Section } from "@/components/preset-policy-fields";
@@ -21,8 +22,28 @@ import { SaveConfirmDialog } from "@/components/save-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardRows } from "@/components/ui/card";
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Item,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+} from "@/components/ui/item";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
+import {
+  checkApiUrl,
+  getApiUrl,
+  parseApiUrl,
+  switchApiUrl,
+} from "@/lib/api-url";
 import {
   clientSwitch,
   defaultClientSwitch,
@@ -131,7 +152,7 @@ function ConfigPage() {
       label: p.name,
       active: tab.kind === "preset" && tab.id === p.id,
       search: { preset: p.id },
-      icon: <PresetDot color={p.color} />,
+      icon: <PresetIcon color={p.color} />,
     })),
   ];
 
@@ -242,7 +263,9 @@ function SectionLink({
       className="h-11 justify-start gap-3 px-4"
     >
       <Link to="/config" search={search} activeOptions={{ exact: true }}>
-        <span className="grid size-4 shrink-0 place-items-center">{icon}</span>
+        <span className="grid size-5 shrink-0 place-items-center [&_svg]:size-5!">
+          {icon}
+        </span>
         <span className="truncate">{label}</span>
       </Link>
     </Button>
@@ -400,18 +423,16 @@ function PresetEditorForm({
                   placeholder="Preset name"
                   disabled={busy}
                   startInEditMode={isDraft}
-                  ariaLabel="Edit preset name"
-                  className="text-xl font-medium"
+                  ariaLabel="Preset name"
+                  className="text-xl font-medium md:text-xl"
+                  hint={
+                    preset?.is_default
+                      ? "Used when a torrent is added without a preset"
+                      : "Used by the torrents you add to it"
+                  }
                 />
               )}
             </form.AppField>
-            {preset && (
-              <p className="pl-2 text-xs text-muted-foreground">
-                {preset.is_default
-                  ? "Used when a torrent is added without a preset"
-                  : "Used by the torrents you add to it"}
-              </p>
-            )}
           </div>
         </div>
         {preset && (
@@ -572,9 +593,12 @@ function EnginePanel() {
   const cfg = useConfig();
   if (!cfg.data) {
     return (
-      <p className="py-6 text-muted-foreground">
-        {cfg.isLoading ? "Loading settings…" : "Could not load the settings"}
-      </p>
+      <>
+        <p className="py-6 text-muted-foreground">
+          {cfg.isLoading ? "Loading settings…" : "Could not load the settings"}
+        </p>
+        {cfg.isError && <AdvancedSection />}
+      </>
     );
   }
   return <EnginePanelForm initial={cfg.data} />;
@@ -614,6 +638,8 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
     },
   });
 
+  const isDirty = () => diffList(initial, form.state.values).length > 0;
+
   const onReset = async () => {
     setResetting(true);
     try {
@@ -639,9 +665,7 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
         }
       }}
     >
-      <UnsavedGuard
-        isDirty={() => diffList(initial, form.state.values).length > 0}
-      />
+      <UnsavedGuard isDirty={isDirty} />
       <div className="mb-4 flex items-center justify-between gap-3 md:px-1">
         <div>
           <h2 className="text-xl font-medium">Engine</h2>
@@ -660,7 +684,7 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
           Load defaults
         </Button>
       </div>
-      <div className="grid items-start gap-4 xl:grid-cols-2">
+      <div className="grid items-start gap-4 xl:grid-cols-2 xl:grid-rows-[auto_auto_1fr]">
         <Card className="py-0 xl:col-span-2">
           <CardRows className="mb-0 border-t-0">
             <form.AppField name="default_client">
@@ -712,43 +736,51 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
           </form.AppField>
         </Section>
 
-        <Section
-          title="Tracker connections"
-          description="Unless noted, empty fields use the HTTP library’s defaults."
-        >
-          {(
-            [
+        <div className="xl:row-span-2">
+          <Section
+            title="Tracker connections"
+            description="Unless noted, empty fields use the HTTP library’s defaults."
+          >
+            {(
               [
-                "http_tracker_connect_timeout_secs",
-                "Connect timeout",
-                "Seconds",
-              ],
-              [
-                "http_tracker_request_timeout_secs",
-                "Request timeout",
-                "Seconds. Empty means 60",
-              ],
-              [
-                "http_tracker_max_idle_per_host",
-                "Idle connections per host",
-                undefined,
-              ],
-              ["http_tracker_max_redirects", "Redirects to follow", undefined],
-              ["http_tracker_tcp_keepalive_secs", "TCP keepalive", "Seconds"],
-              [
-                "http_tracker_pool_idle_timeout_secs",
-                "Close idle connections after",
-                "Seconds",
-              ],
-            ] as const
-          ).map(([key, label, hint]) => (
-            <form.AppField key={key} name={key}>
-              {(field) => (
-                <field.NullableNumberRow label={label} hint={hint} min={0} />
-              )}
-            </form.AppField>
-          ))}
-        </Section>
+                [
+                  "http_tracker_connect_timeout_secs",
+                  "Connect timeout",
+                  "Seconds",
+                ],
+                [
+                  "http_tracker_request_timeout_secs",
+                  "Request timeout",
+                  "Seconds. Empty means 60",
+                ],
+                [
+                  "http_tracker_max_idle_per_host",
+                  "Idle connections per host",
+                  undefined,
+                ],
+                [
+                  "http_tracker_max_redirects",
+                  "Redirects to follow",
+                  undefined,
+                ],
+                ["http_tracker_tcp_keepalive_secs", "TCP keepalive", "Seconds"],
+                [
+                  "http_tracker_pool_idle_timeout_secs",
+                  "Close idle connections after",
+                  "Seconds",
+                ],
+              ] as const
+            ).map(([key, label, hint]) => (
+              <form.AppField key={key} name={key}>
+                {(field) => (
+                  <field.NullableNumberRow label={label} hint={hint} min={0} />
+                )}
+              </form.AppField>
+            ))}
+          </Section>
+        </div>
+
+        <AdvancedSection isDirty={isDirty} />
       </div>
 
       <form.Subscribe
@@ -802,6 +834,90 @@ function EnginePanelForm({ initial }: { initial: ConfigBody }) {
   );
 }
 
+/** Kept in this browser, so it has its own button. It sits inside the engine form, so it can't be a form. */
+function AdvancedSection({ isDirty }: { isDirty?: () => boolean }) {
+  const current = getApiUrl();
+  const [value, setValue] = useState(current);
+  const [error, setError] = useState<string>();
+  const [checking, setChecking] = useState(false);
+
+  const unchanged = value.trim() === current;
+
+  const onChange = async () => {
+    if (checking || unchanged) return;
+    if (isDirty?.()) {
+      setError("Save or discard your other changes first");
+      return;
+    }
+    if (!value.trim()) return switchApiUrl("");
+    const url = parseApiUrl(value);
+    if (!url) {
+      setError("Enter a full URL, like http://192.168.1.10:8787");
+      return;
+    }
+    setChecking(true);
+    try {
+      await checkApiUrl(url);
+      switchApiUrl(url);
+    } catch (err) {
+      setError(errorMessage(err, "Could not change the API URL"));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <Card className="py-0">
+      <CollapsibleSection
+        title="Advanced"
+        description="For development. Saved in this browser only."
+        badge={current && <Badge variant="success">Custom API URL</Badge>}
+      >
+        <Field data-invalid={!!error} className="gap-3">
+          <FieldContent>
+            <FieldLabel htmlFor="api-url">API URL</FieldLabel>
+            <FieldDescription id="api-url-hint" className="text-xs">
+              The server this page controls. Empty uses the one that serves it.
+              Changing it signs you out.
+            </FieldDescription>
+          </FieldContent>
+          <div className="flex gap-2">
+            <Input
+              id="api-url"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={window.location.origin}
+              value={value}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setError(undefined);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                onChange();
+              }}
+              aria-invalid={!!error}
+              aria-describedby="api-url-hint"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onChange}
+              disabled={checking || unchanged}
+            >
+              {checking && <Spinner />}
+              {checking ? "Checking…" : "Change"}
+            </Button>
+          </div>
+          {error && <FieldError>{error}</FieldError>}
+        </Field>
+      </CollapsibleSection>
+    </Card>
+  );
+}
+
 /* ───────────────────────── HELPERS ───────────────────────── */
 
 function diffConfig(prev: ConfigBody, next: ConfigBody): ConfigUpdate {
@@ -827,13 +943,13 @@ function ConnectivityRow({ port }: { port: number | null }) {
   const r = check.data;
   return (
     <div className="px-4 md:px-5 py-3">
-      <div className="flex min-h-10 items-center justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="font-medium">Port check</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+      <Item className="min-h-10 flex-nowrap gap-4 border-0 p-0">
+        <ItemContent className="min-w-0 gap-0.5">
+          <ItemTitle className="font-medium">Port check</ItemTitle>
+          <ItemDescription>
             Tests from outside, over IPv4 and IPv6
-          </p>
-        </div>
+          </ItemDescription>
+        </ItemContent>
         <Button
           type="button"
           size="sm"
@@ -844,7 +960,7 @@ function ConnectivityRow({ port }: { port: number | null }) {
           {check.isPending && <Spinner />}
           {check.isPending ? "Checking…" : "Check"}
         </Button>
-      </div>
+      </Item>
       {r && (
         <ul className="mt-3 space-y-2" aria-live="polite">
           <FamilyLine label="IPv4" data={r.ipv4} port={r.port} />

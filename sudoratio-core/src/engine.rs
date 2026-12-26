@@ -1307,19 +1307,24 @@ impl Engine {
 
     /// One page of the torrents that match, and how many match in total.
     pub fn list_torrents_paginated(&self, q: &TorrentQuery) -> (Vec<Torrent>, usize) {
-        let search = q.search.trim().to_lowercase();
+        let search = q.search.to_lowercase();
+        let words: Vec<&str> = search.split_whitespace().collect();
         // Sort keys first: only the requested page pays for a full snapshot.
         let mut all: Vec<(SortKey, u32, TorrentId)> = self
             .torrents
             .iter()
             .filter(|r| {
                 let e = r.value();
+                let name_matches = || {
+                    let name = e.name.to_lowercase();
+                    words.iter().all(|w| name.contains(w))
+                };
                 q.preset_id
                     .as_ref()
                     .is_none_or(|id| *e.preset_id.read() == *id)
                     && q.status
                         .is_none_or(|s| s.matches(e.lifecycle(), e.tracker_failing()))
-                    && (search.is_empty() || e.name.to_lowercase().contains(&search))
+                    && (words.is_empty() || name_matches())
             })
             .map(|r| {
                 let key = self.sort_key(q.sort, *r.key(), r.value());
@@ -2946,10 +2951,15 @@ peer_id.prefix = "-qB5990-"
             ..Default::default()
         };
         assert_eq!(names(failed), ("t2".into(), 1));
-        let found = TorrentQuery {
-            search: " T1".into(),
-            ..Default::default()
+        let search = |search: &str| {
+            names(TorrentQuery {
+                search: search.into(),
+                ..Default::default()
+            })
         };
-        assert_eq!(names(found), ("t1".into(), 1));
+        assert_eq!(search(" T1"), ("t1".into(), 1));
+        assert_eq!(search("1  T"), ("t1".into(), 1));
+        assert_eq!(search("t1 2"), (String::new(), 0));
+        assert_eq!(search("  ").1, 3);
     }
 }

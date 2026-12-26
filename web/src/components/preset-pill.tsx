@@ -1,7 +1,8 @@
-import { PresetDot } from "@/components/preset-chip";
+import { PresetIcon } from "@/components/preset-chip";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
-/** Inline preset name with its colour. Empty until the preset is known. */
+/** Inline preset name with its icon. Empty until the preset is known. */
 export function PresetPill({
   color,
   name,
@@ -13,14 +14,12 @@ export function PresetPill({
 }) {
   if (!color || !name) return null;
   return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 text-xs text-muted-foreground",
-        className,
-      )}
+    <Badge
+      variant="ghost"
+      className={cn("shrink gap-1 text-muted-foreground", className)}
     >
-      <PresetDot color={color} className="size-2" />
+      <PresetIcon color={color} />
       <span className="max-w-[18ch] min-w-0 truncate">{name}</span>
-    </span>
+    </Badge>
   );
 }

@@ -17,6 +17,7 @@ export default defineConfig({
   ],
   server: {
     port: 3000,
+    allowedHosts: ["macbook.local"],
     proxy: {
       // Forward API calls to the Rust backend during dev. In production the SPA is built
       // into `dist/` and served from the same origin by the Rust binary.

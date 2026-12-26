@@ -1,6 +1,6 @@
 // Pill chips used by the torrent preset filter and the phone-size settings sections.
 
-import { Plus } from "lucide-react";
+import { Plus, Tag } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -36,18 +36,13 @@ export function ChipStrip({
   );
 }
 
-export function PresetDot({
-  color,
-  className,
-}: {
-  color: string;
-  className?: string;
-}) {
+/** Marks a preset, in its colour. */
+export function PresetIcon({ color }: { color: string }) {
   return (
-    <span
+    <Tag
       aria-hidden="true"
-      className={cn("size-2.5 shrink-0 rounded-full", className)}
-      style={{ background: color }}
+      className="size-3.5 shrink-0 fill-current [&>circle]:stroke-background"
+      style={{ color }}
     />
   );
 }
@@ -84,7 +79,7 @@ export function PresetChip({
 
   return (
     <ToggleGroupItem ref={ref} value={value}>
-      {icon ?? (color && <PresetDot color={color} />)}
+      {icon ?? (color && <PresetIcon color={color} />)}
       <span className="max-w-[20ch] truncate">{label}</span>
       {count != null && <span className="opacity-70">{count}</span>}
     </ToggleGroupItem>

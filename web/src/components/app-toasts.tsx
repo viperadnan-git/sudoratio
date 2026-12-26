@@ -5,7 +5,6 @@ import { HardDrive, RefreshCw } from "lucide-react";
 
 import { StickyToast } from "@/components/sticky-toast";
 import { fmtBytes } from "@/lib/format";
-import { usePresetSelection } from "@/lib/preset-context";
 import {
   usePresets,
   useServerUpdated,
@@ -40,7 +39,6 @@ export function AppToasts() {
 function TrackersToast({ online }: { online: boolean }) {
   const navigate = useNavigate();
   const { status } = useSearch({ strict: false });
-  const { setActive } = usePresetSelection();
   const { data } = useStats();
   const failing = data?.attention_torrents ?? 0;
   // A few dead trackers are normal. Most of them failing points to the network, proxy or client.
@@ -53,10 +51,9 @@ function TrackersToast({ online }: { online: boolean }) {
       title="Trackers can’t be reached"
       description="Announces are failing for most active torrents."
       action="View"
-      onAction={() => {
-        setActive("all");
-        navigate({ to: "/", search: { status: "attention" } });
-      }}
+      onAction={() =>
+        navigate({ to: "/", search: { status: "attention", preset: "all" } })
+      }
     />
   );
 }

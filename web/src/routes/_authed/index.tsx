@@ -1,4 +1,10 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useNavigate,
+  useRouter,
+} from "@tanstack/react-router";
 import {
   ArrowDown,
   ArrowUp,
@@ -25,6 +31,7 @@ import {
 import { z } from "zod";
 
 import { DownloadProgress } from "@/components/download-progress";
+import { Highlight } from "@/components/highlight";
 import { NextAnnounce } from "@/components/next-announce";
 import { PresetChipStrip } from "@/components/preset-chip-strip";
 import { PresetPill } from "@/components/preset-pill";
@@ -60,6 +67,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { Kbd } from "@/components/ui/kbd";
 import {
   NativeSelect,
   NativeSelectOption,
@@ -74,6 +82,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useActivePreset } from "@/hooks/use-active-preset";
 import { useLongPress } from "@/hooks/use-long-press";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTitle } from "@/hooks/use-title";
@@ -87,7 +96,7 @@ import {
   fmtSpeed,
   isActive,
 } from "@/lib/format";
-import { usePresetSelection } from "@/lib/preset-context";
+import { lastPreset, rememberPreset } from "@/lib/last-preset";
 import {
   presetsQuery,
   type TorrentSort,
@@ -97,6 +106,7 @@ import {
   useSystemUsage,
   useTorrents,
 } from "@/lib/queries";
+import { onShortcut, SHORTCUTS } from "@/lib/shortcut";
 import type { Estimate, SeedingStatus, Torrent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -114,6 +124,13 @@ const SORT_LABELS: Record<TorrentSort, string> = {
 };
 
 const searchSchema = z.object({
+  /** "all" is explicit. Without one, the last preset shown opens. */
+  preset: z.string().optional().catch(undefined),
+  // The router reads a hand-typed `?query=24` as a number.
+  query: z
+    .union([z.string(), z.number().transform(String)])
+    .optional()
+    .catch(undefined),
   selected: z.string().optional().catch(undefined),
   status: z
     .enum(["active", "queued", "stopped", "attention"])
@@ -128,6 +145,13 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/_authed/")({
   validateSearch: searchSchema,
+  beforeLoad: ({ search, preload }) => {
+    if (!search.preset) {
+      const preset = lastPreset();
+      if (preset !== "all")
+        throw redirect({ to: "/", search: { ...search, preset } });
+    } else if (!preload) rememberPreset(search.preset);
+  },
   // Chips wrap above the cards; waiting for them keeps the page from jumping on load.
   loader: ({ context }) =>
     context.queryClient.ensureQueryData(presetsQuery).catch(() => {}),
@@ -152,8 +176,14 @@ const FILTERS: { value: Filter; label: string }[] = [
 function TorrentsPage() {
   useTitle("Torrents");
   const navigate = useNavigate({ from: "/" });
-  const { selected, status, sort: sortKey, desc } = Route.useSearch();
-  const { activeId } = usePresetSelection();
+  const {
+    selected,
+    status,
+    sort: sortKey,
+    desc,
+    query: search = "",
+  } = Route.useSearch();
+  const activeId = useActivePreset();
   const { data: presets } = usePresets();
   const { data: stats } = useStats(activeId);
   const filter: Filter = status ?? "all";
@@ -168,7 +198,26 @@ function TorrentsPage() {
       replace: true,
       resetScroll: false,
     });
-  const [search, setSearch] = useState("");
+  // Redrawing every row must not hold up typing.
+  const highlight = useDeferredValue(search);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const router = useRouter();
+  // The input keeps its own text, because the URL updates too late to control it.
+  // This follows outside changes; `latestLocation` is never behind the typing.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the URL's search changes
+  useEffect(() => {
+    const { query = "" } = router.latestLocation.search as { query?: string };
+    const input = searchInput.current;
+    if (input && input.value !== String(query)) input.value = String(query);
+  }, [search, router]);
+  useEffect(
+    () =>
+      onShortcut("search", () => {
+        searchInput.current?.focus();
+        searchInput.current?.select();
+      }),
+    [],
+  );
   const [limit, setLimit] = useState(PAGE_SIZE);
   const {
     data: page,
@@ -272,6 +321,7 @@ function TorrentsPage() {
   }, []);
   const rowProps = (t: Torrent) => ({
     t,
+    search: highlight,
     onOpen: selecting ? toggle : open,
     onSelect: toggle,
     selected: selecting ? selection.has(t.id) : undefined,
@@ -344,13 +394,28 @@ function TorrentsPage() {
                   <Search aria-hidden="true" />
                 </InputGroupAddon>
                 <InputGroupInput
+                  ref={searchInput}
                   type="search"
+                  aria-keyshortcuts={SHORTCUTS.search.aria}
                   autoComplete="off"
-                  value={search}
-                  onChange={(e) => setSearch(e.currentTarget.value)}
+                  defaultValue={search}
+                  onChange={(e) =>
+                    setView({ query: e.currentTarget.value || undefined })
+                  }
                   placeholder="Search…"
                   aria-label="Search torrents by name"
+                  // Clears the sticky header when the shortcut scrolls up to it.
+                  className="scroll-mt-24"
                 />
+                {!search && (
+                  <InputGroupAddon
+                    align="inline-end"
+                    aria-hidden="true"
+                    className="max-md:hidden pointer-coarse:hidden"
+                  >
+                    <Kbd>{SHORTCUTS.search.hint}</Kbd>
+                  </InputGroupAddon>
+                )}
               </InputGroup>
               <NativeSelect
                 aria-label="Sort by"
@@ -409,8 +474,7 @@ function TorrentsPage() {
                 <Button
                   variant="secondary"
                   onClick={() => {
-                    setSearch("");
-                    setView({ status: undefined });
+                    setView({ status: undefined, query: undefined });
                   }}
                 >
                   Clear filters
@@ -848,6 +912,8 @@ function SortableHead({
 
 interface TorrentProps {
   t: Torrent;
+  /** Its words are highlighted in the name. */
+  search: string;
   onOpen: (id: string, range?: boolean) => void;
   /** Toggles it; `range` takes in every row since the last one toggled. */
   onSelect: (id: string, range?: boolean) => void;
@@ -943,6 +1009,7 @@ const quiet = (bps?: number | null) => (bps ? "" : "text-muted-foreground");
 
 const TorrentRow = memo(function TorrentRow({
   t,
+  search,
   onOpen,
   onSelect,
   selected,
@@ -967,7 +1034,7 @@ const TorrentRow = memo(function TorrentRow({
                   title={t.name}
                   className="block max-w-full truncate rounded-sm text-left font-semibold"
                 >
-                  {t.name}
+                  <Highlight text={t.name} search={search} />
                 </button>
                 <div className="mt-0.5 flex items-center gap-3">
                   <PresetPill color={presetColor} name={presetName} />
@@ -1053,14 +1120,18 @@ function Swarm({ t, className }: { t: Torrent; className?: string }) {
 }
 
 /** The overlay makes the whole row tappable without nesting the menu in a button. */
-function NameButton({ t, onOpen }: Pick<TorrentProps, "t" | "onOpen">) {
+function NameButton({
+  t,
+  search,
+  onOpen,
+}: Pick<TorrentProps, "t" | "search" | "onOpen">) {
   return (
     <button
       type="button"
       onClick={(e) => onOpen(t.id, e.shiftKey)}
       className="line-clamp-1 w-full min-w-0 flex-1 text-left font-semibold break-words max-md:break-all md:line-clamp-2 outline-none after:absolute after:inset-0 after:-outline-offset-2 after:outline-ring focus-visible:after:outline-2"
     >
-      {t.name}
+      <Highlight text={t.name} search={search} />
     </button>
   );
 }
@@ -1068,6 +1139,7 @@ function NameButton({ t, onOpen }: Pick<TorrentProps, "t" | "onOpen">) {
 /** Three lines. Running torrents show live speeds where the others say why they wait. */
 const PhoneItem = memo(function PhoneItem({
   t,
+  search,
   onOpen,
   onSelect,
   selected,
@@ -1087,7 +1159,7 @@ const PhoneItem = memo(function PhoneItem({
       )}
     >
       <div className="flex items-center gap-2">
-        <NameButton t={t} onOpen={onOpen} />
+        <NameButton t={t} search={search} onOpen={onOpen} />
         <div className="relative z-10 -my-2 -mr-2">
           {selected === undefined ? (
             <TorrentActions t={t} onSelect={onSelect} />
@@ -1132,6 +1204,7 @@ const PhoneItem = memo(function PhoneItem({
 /** Two lines in fixed columns, so each figure lines up down the list. */
 const TabletItem = memo(function TabletItem({
   t,
+  search,
   onOpen,
   onSelect,
   selected,
@@ -1150,7 +1223,7 @@ const TabletItem = memo(function TabletItem({
     >
       <SelectTile t={t} selected={selected} onSelect={onSelect} />
       <div className="min-w-0 text-sm whitespace-normal">
-        <NameButton t={t} onOpen={onOpen} />
+        <NameButton t={t} search={search} onOpen={onOpen} />
         <div className="mt-0.5 flex min-w-0 items-center gap-x-3 text-xs text-muted-foreground tabular-nums">
           <span className="shrink-0">{describe(t).label}</span>
           <PresetPill

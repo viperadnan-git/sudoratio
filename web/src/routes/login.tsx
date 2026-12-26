@@ -10,6 +10,7 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useTitle } from "@/hooks/use-title";
 import { ApiError, api } from "@/lib/api";
+import { getApiUrl, switchApiUrl } from "@/lib/api-url";
 import {
   clearToken,
   hexFromPassword,
@@ -49,6 +50,7 @@ function LoginPage() {
   useTitle("Sign in");
   const navigate = useNavigate();
   const search = Route.useSearch();
+  const apiUrl = getApiUrl();
 
   const form = useForm({
     defaultValues: { password: "" },
@@ -154,18 +156,33 @@ function LoginPage() {
               {isSubmitting ? "Signing in…" : "Sign in"}
             </Button>
           </form>
+          {apiUrl && (
+            <div className="mt-5 text-sm text-muted-foreground">
+              <p className="break-all">Connecting to {apiUrl}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={() => switchApiUrl("")}
+              >
+                Use the default server
+              </Button>
+            </div>
+          )}
         </div>
 
         <footer className="text-sm text-muted-foreground">
-          <a
-            href={REPO_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-2 rounded-sm py-2 transition-colors hover:text-foreground"
+          <Button
+            asChild
+            variant="link"
+            className="h-auto rounded-sm px-0 py-2 text-muted-foreground hover:text-foreground hover:no-underline"
           >
-            <GithubIcon className="size-4" />
-            View on GitHub
-          </a>
+            <a href={REPO_URL} target="_blank" rel="noreferrer">
+              <GithubIcon className="size-4" />
+              View on GitHub
+            </a>
+          </Button>
         </footer>
       </div>
     </main>

@@ -12,7 +12,6 @@ import { ErrorPage, NotFoundPage } from "@/components/error-page";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { Spinner } from "@/components/ui/spinner";
-import { PresetSelectionProvider } from "@/lib/preset-context";
 import { routeTree } from "./routeTree.gen";
 import "./styles.css";
 
@@ -49,10 +48,8 @@ createRoot(rootElement).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <PresetSelectionProvider>
-          <RouterProvider router={router} />
-          <Toaster />
-        </PresetSelectionProvider>
+        <RouterProvider router={router} />
+        <Toaster />
       </ThemeProvider>
     </QueryClientProvider>
   </StrictMode>,
