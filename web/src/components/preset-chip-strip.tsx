@@ -3,7 +3,11 @@
 import { useNavigate } from "@tanstack/react-router";
 import { ChipStrip, NewChip, PresetChip } from "@/components/preset-chip";
 import { useActivePreset } from "@/hooks/use-active-preset";
+import { rememberPreset } from "@/lib/last-preset";
 import { usePresets } from "@/lib/queries";
+
+/** Not a possible preset id: those are made of letters, digits and dashes. */
+const ALL = "*";
 
 export function PresetChipStrip({ onCreate }: { onCreate: () => void }) {
   const navigate = useNavigate({ from: "/" });
@@ -12,19 +16,21 @@ export function PresetChipStrip({ onCreate }: { onCreate: () => void }) {
 
   return (
     <ChipStrip
-      value={activeId}
-      onValueChange={(preset) =>
+      value={activeId ?? ALL}
+      onValueChange={(value) => {
+        const preset = value === ALL ? undefined : value;
+        rememberPreset(preset);
         navigate({
           search: (s) => ({ ...s, preset }),
           replace: true,
           resetScroll: false,
-        })
-      }
+        });
+      }}
       aria-label="Filter by preset"
     >
       <PresetChip
-        value="all"
-        active={activeId === "all"}
+        value={ALL}
+        active={!activeId}
         label="All"
         count={(presets ?? []).reduce(
           (sum, p) => sum + p.rollup.torrent_count,

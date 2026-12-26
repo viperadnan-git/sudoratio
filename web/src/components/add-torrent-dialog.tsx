@@ -82,7 +82,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
   const activeId = useActivePreset();
   const { data: presets } = usePresets();
   const { data: profiles } = useProfiles();
-  const initialPresetId = activeId !== "all" ? activeId : "default";
+  const initialPresetId = activeId ?? "default";
   const [presetId, setPresetId] = useState<string>(initialPresetId);
   /** Null follows the preset. */
   const [client, setClient] = useState<string | null>(null);
@@ -98,7 +98,7 @@ export function AddTorrentDialog({ children }: { children: React.ReactNode }) {
     setDownloadBeforeSeed(false);
     setBusy(false);
     setClient(null);
-    setPresetId(activeId !== "all" ? activeId : "default");
+    setPresetId(initialPresetId);
   };
 
   const appendFiles = (incoming: FileList | File[]) => {

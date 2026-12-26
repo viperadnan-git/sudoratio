@@ -124,7 +124,7 @@ const SORT_LABELS: Record<TorrentSort, string> = {
 };
 
 const searchSchema = z.object({
-  /** "all" is explicit. Without one, the last preset shown opens. */
+  /** Without one, the last preset shown opens. */
   preset: z.string().optional().catch(undefined),
   // The router reads a hand-typed `?query=24` as a number.
   query: z
@@ -148,8 +148,7 @@ export const Route = createFileRoute("/_authed/")({
   beforeLoad: ({ search, preload }) => {
     if (!search.preset) {
       const preset = lastPreset();
-      if (preset !== "all")
-        throw redirect({ to: "/", search: { ...search, preset } });
+      if (preset) throw redirect({ to: "/", search: { ...search, preset } });
     } else if (!preload) rememberPreset(search.preset);
   },
   // Chips wrap above the cards; waiting for them keeps the page from jumping on load.
@@ -177,6 +176,7 @@ function TorrentsPage() {
   useTitle("Torrents");
   const navigate = useNavigate({ from: "/" });
   const {
+    preset,
     selected,
     status,
     sort: sortKey,
@@ -186,6 +186,17 @@ function TorrentsPage() {
   const activeId = useActivePreset();
   const { data: presets } = usePresets();
   const { data: stats } = useStats(activeId);
+  // A deleted preset leaves the URL and the memory.
+  const gone = !!preset && !!presets && !activeId;
+  useEffect(() => {
+    if (!gone) return;
+    rememberPreset(undefined);
+    navigate({
+      search: (s) => ({ ...s, preset: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [gone, navigate]);
   const filter: Filter = status ?? "all";
   const sort: Sort = {
     key: sortKey ?? "state",

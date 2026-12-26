@@ -3,10 +3,10 @@ import { lastPreset } from "@/lib/last-preset";
 import { usePresets } from "@/lib/queries";
 
 /**
- * The preset the torrents page shows, or last showed: "all", or an id that still exists.
+ * The preset the torrents page shows, or last showed. Undefined for all of them, or if it is gone.
  * Not the one open in Settings, which has its own `preset` in the URL.
  */
-export function useActivePreset(): string {
+export function useActivePreset(): string | undefined {
   const onPage = useSearch({
     from: "/_authed/",
     shouldThrow: false,
@@ -15,5 +15,5 @@ export function useActivePreset(): string {
   const preset = onPage ?? lastPreset();
   const { data: presets } = usePresets();
   const gone = presets && !presets.some((p) => p.id === preset);
-  return gone ? "all" : preset;
+  return gone ? undefined : preset;
 }

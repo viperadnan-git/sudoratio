@@ -117,15 +117,12 @@ export function useUpdateConfig() {
   });
 }
 
-export function useStats(presetId?: string | null) {
-  const filterId = presetId && presetId !== "all" ? presetId : null;
+export function useStats(presetId?: string) {
   return useQuery({
-    queryKey: filterId
-      ? (["stats", { presetId: filterId }] as const)
-      : qk.stats,
+    queryKey: presetId ? (["stats", { presetId }] as const) : qk.stats,
     queryFn: () => {
-      const path = filterId
-        ? `/api/v1/stats?preset_id=${encodeURIComponent(filterId)}`
+      const path = presetId
+        ? `/api/v1/stats?preset_id=${encodeURIComponent(presetId)}`
         : "/api/v1/stats";
       return api<SeedingStatus>(path);
     },
@@ -153,7 +150,8 @@ export type TorrentSort =
   | "next_announce";
 
 export interface TorrentsQuery {
-  presetId: string;
+  /** Undefined for all of them. */
+  presetId?: string;
   status: "all" | "active" | "queued" | "stopped" | "attention";
   search: string;
   sort: TorrentSort;
@@ -167,7 +165,7 @@ export function useTorrents(q: TorrentsQuery) {
     desc: String(q.desc),
     limit: String(q.limit),
   });
-  if (q.presetId !== "all") params.set("preset_id", q.presetId);
+  if (q.presetId) params.set("preset_id", q.presetId);
   if (q.status !== "all") params.set("status", q.status);
   if (q.search.trim()) params.set("search", q.search.trim());
   const query = params.toString();

@@ -2,9 +2,9 @@
 
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { HardDrive, RefreshCw } from "lucide-react";
-
 import { StickyToast } from "@/components/sticky-toast";
 import { fmtBytes } from "@/lib/format";
+import { rememberPreset } from "@/lib/last-preset";
 import {
   usePresets,
   useServerUpdated,
@@ -51,9 +51,10 @@ function TrackersToast({ online }: { online: boolean }) {
       title="Trackers can’t be reached"
       description="Announces are failing for most active torrents."
       action="View"
-      onAction={() =>
-        navigate({ to: "/", search: { status: "attention", preset: "all" } })
-      }
+      onAction={() => {
+        rememberPreset(undefined);
+        navigate({ to: "/", search: { status: "attention" } });
+      }}
     />
   );
 }
