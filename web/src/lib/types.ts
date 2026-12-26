@@ -80,6 +80,8 @@ export interface Torrent {
   min_announce_interval?: number | null;
   last_announced_at?: number | null;
   next_announce_at?: number | null;
+  /** Until the download finishes, or the ratio target when seeding. Absent when stalled. */
+  eta_secs?: number | null;
   /** Active, but every tracker keeps failing. It keeps retrying. */
   tracker_failing: boolean;
   announces?: AnnounceTrace[] | null;
@@ -107,6 +109,15 @@ export interface ClientProfileSummary {
   editable: boolean;
 }
 
+/** Covers active and queued torrents. */
+export interface Estimate {
+  pending: number;
+  stalled: number;
+  /** Null when nothing is pending, or all of it is stalled. */
+  first_secs: number | null;
+  all_secs: number | null;
+}
+
 export interface SeedingStatus {
   running: boolean;
   upload_speed: number;
@@ -115,15 +126,14 @@ export interface SeedingStatus {
   active_torrents: number;
   downloading_torrents: number;
   waiting_torrents: number;
+  stopped_torrents: number;
   tracked_metainfo_torrents: number;
   attention_torrents: number;
   uploaded: number;
+  downloaded: number;
   size: number;
   left: number;
-  /** Absent when there is nothing to wait for, null when stalled. */
-  next_target_secs?: number | null;
-  first_done_secs?: number | null;
-  all_done_secs?: number | null;
+  estimates: { target: Estimate; download: Estimate };
 }
 
 export interface SystemUsage {

@@ -1,5 +1,6 @@
 import { memo } from "react";
 
+import { fmtCount } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const MAX_SEGMENTS = 24;
@@ -42,6 +43,7 @@ export const SlotsGauge = memo(function SlotsGauge({
   className?: string;
 }) {
   const active = seeding + downloading;
+  const most = Math.max(active, slots);
   const count = Math.min(Math.max(slots, 1), MAX_SEGMENTS);
   const share = (n: number) => Math.ceil((n / Math.max(slots, 1)) * count);
   const tone = (i: number) =>
@@ -75,15 +77,23 @@ export const SlotsGauge = memo(function SlotsGauge({
           <path key={s.d} {...s} />
         ))}
       </svg>
-      {/* One reading on the arc's baseline; it shrinks when three digits would touch the arc. */}
+      {/* On the arc's baseline. It shrinks from three digits and stacks from four, to stay clear of the arc. */}
       <p
         className={cn(
-          "absolute inset-x-0 bottom-[12%] text-center leading-none whitespace-nowrap tabular-nums",
-          slots > 99 || active > 99 ? "text-base" : "text-2xl",
+          "absolute inset-x-0 text-center leading-none whitespace-nowrap tabular-nums",
+          most > 99 ? "text-base leading-none" : "text-2xl leading-none",
+          most > 999 ? "bottom-0" : "bottom-[12%]",
         )}
       >
-        {active}
-        <span className="ml-0.5 text-xs text-muted-foreground">/ {slots}</span>
+        {fmtCount(active)}
+        <span
+          className={cn(
+            "text-xs leading-none text-muted-foreground",
+            most > 999 ? "block" : "ml-0.5",
+          )}
+        >
+          / {fmtCount(slots)}
+        </span>
       </p>
     </div>
   );

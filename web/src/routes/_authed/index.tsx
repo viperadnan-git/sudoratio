@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowDown,
   ArrowUp,
@@ -44,6 +44,7 @@ import {
   TorrentStatusBadge,
   TorrentStatusIcon,
 } from "@/components/torrent-status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -76,11 +77,11 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useLongPress } from "@/hooks/use-long-press";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTitle } from "@/hooks/use-title";
-import { fmtEta } from "@/lib/eta";
 import {
   downloadProgress,
   fmtBytes,
   fmtCount,
+  fmtDuration,
   fmtPercent,
   fmtRatio,
   fmtSpeed,
@@ -96,7 +97,7 @@ import {
   useSystemUsage,
   useTorrents,
 } from "@/lib/queries";
-import type { SeedingStatus, Torrent } from "@/lib/types";
+import type { Estimate, SeedingStatus, Torrent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type Sort = { key: TorrentSort; desc: boolean; userSet: boolean };
@@ -314,7 +315,7 @@ function TorrentsPage() {
                 <ToggleGroupItem
                   key={f.value}
                   value={f.value}
-                  className="max-md:flex-1 max-md:px-2"
+                  className="max-md:flex-auto max-md:px-2 max-[22rem]:px-1 max-[22rem]:text-xs"
                 >
                   {f.label}
                 </ToggleGroupItem>
@@ -328,7 +329,12 @@ function TorrentsPage() {
                 >
                   <TriangleAlert aria-hidden="true" />
                   <span className="max-lg:hidden">Needs attention</span>
-                  {attention}
+                  <Badge
+                    variant="secondary"
+                    className="-mr-1.5 h-5 min-w-5 justify-center bg-current/15 px-1.5 text-current tabular-nums"
+                  >
+                    {fmtCount(attention)}
+                  </Badge>
                 </ToggleGroupItem>
               )}
             </ToggleGroup>
@@ -540,27 +546,23 @@ function TorrentsPage() {
 /* ───────────────────────── Summary cards ───────────────────────── */
 
 function SpeedCards({ stats }: { stats?: SeedingStatus }) {
-  const size = (n?: number) => (stats ? fmtBytes(n) : "—");
-  const eta = (secs?: number | null) =>
-    fmtEta(secs === undefined ? null : (secs ?? Infinity));
   return (
     <>
       <SpeedCard
         up
         speed={stats?.upload_speed}
-        rows={[
-          ["Total", size(stats?.uploaded)],
-          ["Ratio", fmtRatio(stats?.uploaded, stats?.size)],
-          ["Next target", eta(stats?.next_target_secs)],
-        ]}
+        total={stats?.uploaded}
+        ratio={stats && fmtRatio(stats.uploaded, stats.size)}
+        goal="Reaches target in"
+        noGoal="No targets pending"
+        estimate={stats?.estimates.target}
       />
       <SpeedCard
         speed={stats?.download_speed}
-        rows={[
-          ["Left", size(stats?.left)],
-          ["First done", eta(stats?.first_done_secs)],
-          ["All done", eta(stats?.all_done_secs)],
-        ]}
+        total={stats?.downloaded}
+        goal="Finishes in"
+        noGoal="No downloads pending"
+        estimate={stats?.estimates.download}
       />
     </>
   );
@@ -569,44 +571,100 @@ function SpeedCards({ stats }: { stats?: SeedingStatus }) {
 function SpeedCard({
   up = false,
   speed,
-  rows,
+  total,
+  ratio,
+  goal,
+  noGoal,
+  estimate,
 }: {
   up?: boolean;
   speed?: number;
-  rows: [label: string, value: string][];
+  total?: number;
+  ratio?: string;
+  goal: string;
+  noGoal: string;
+  estimate?: Estimate;
 }) {
   const Icon = up ? ArrowUp : ArrowDown;
   const [value, unit] = (speed == null ? "—" : fmtSpeed(speed)).split(" ");
+  const { first_secs: first, all_secs: all } = estimate ?? {};
+  const noWait =
+    estimate?.pending === 0 ? noGoal : first === null ? "Stalled" : null;
   return (
-    <section
+    <Card
+      variant="tinted"
       className={cn(
-        "flex min-w-0 flex-col justify-between gap-3 rounded-3xl px-4 py-3 max-[22rem]:px-3",
+        "@container min-h-37.75 justify-between gap-0 py-0 whitespace-nowrap tabular-nums",
         up ? "bg-tile/40 dark:bg-success/16" : "bg-signal/16",
       )}
     >
-      <div>
-        <h2 className="flex items-center gap-1.5 text-sm font-medium">
-          <Icon
-            aria-hidden="true"
-            strokeWidth={2.5}
-            className={cn("size-4", up ? "text-success" : "text-signal")}
-          />
-          {up ? "Upload" : "Download"}
-        </h2>
-        <p className="mt-1 text-3xl leading-none whitespace-nowrap tabular-nums">
-          {value}
-          {unit && <span className="ml-1 text-base opacity-70">{unit}</span>}
-        </p>
-      </div>
-      <dl className="text-xs leading-5 whitespace-nowrap tabular-nums">
-        {rows.map(([label, reading]) => (
-          <div key={label} className="flex justify-between gap-1">
-            <dt className="opacity-75">{label}</dt>
-            <dd className="font-semibold">{reading}</dd>
+      <div className="px-4 pt-3 max-[22rem]:px-3 @[16rem]:flex @[16rem]:justify-between">
+        <div>
+          <h2 className="flex items-center gap-1 text-xs font-medium">
+            {/* The margin cancels the empty edge of the icon, so it lines up with the speed. */}
+            <Icon
+              aria-hidden="true"
+              strokeWidth={2.5}
+              className={cn(
+                "-ml-px size-3.5",
+                up ? "text-success" : "text-signal",
+              )}
+            />
+            {up ? "Upload" : "Download"}
+          </h2>
+          <p className="mt-0.5 text-2xl leading-none @[16rem]:mt-1 @[16rem]:text-4xl @[16rem]:leading-none">
+            {value}
+            {unit && <span className="ml-1 text-base opacity-70">{unit}</span>}
+          </p>
+        </div>
+        <dl className="mt-1 flex justify-between gap-2 text-xs @max-[9.5rem]:gap-1 @max-[9.5rem]:tracking-tight @[16rem]:mt-0 @[16rem]:flex-col @[16rem]:justify-start @[16rem]:gap-1 @[16rem]:text-right">
+          <div>
+            <dt className="sr-only">{up ? "Uploaded" : "Downloaded"}</dt>
+            <dd>
+              {total == null ? "—" : fmtBytes(total)}
+              <span className="opacity-75 @max-[11.5rem]:hidden"> total</span>
+            </dd>
           </div>
-        ))}
-      </dl>
-    </section>
+          {up && (
+            <div className="flex gap-1 @[16rem]:justify-end">
+              <dt className="opacity-75">Ratio</dt>
+              <dd>{ratio ?? "—"}</dd>
+            </div>
+          )}
+        </dl>
+      </div>
+      <div className="px-4 pb-3 text-xs max-[22rem]:px-3">
+        {noWait ? (
+          <p className="leading-tight whitespace-normal opacity-75">{noWait}</p>
+        ) : (
+          <>
+            <h3 className="font-medium opacity-75">{goal}</h3>
+            {/* The whole bar is the wait for all of them, the lit part the wait for the first. */}
+            <Progress
+              aria-hidden="true"
+              value={first && all ? Math.max(3, (first / all) * 100) : 0}
+              indicatorClassName={up ? "bg-success" : "bg-signal"}
+              className="my-0.5 h-1.5 @[16rem]:my-1 @[16rem]:h-2"
+            />
+            <dl className="flex justify-between gap-1">
+              <Wait label="First" secs={first} />
+              <Wait label="All" secs={all} />
+            </dl>
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function Wait({ label, secs }: { label: string; secs?: number | null }) {
+  return (
+    <div className="flex gap-1">
+      <dt className="opacity-75">{label}</dt>
+      <dd className="font-semibold">
+        {secs == null ? "—" : fmtDuration(secs, { rounded: true })}
+      </dd>
+    </div>
   );
 }
 
@@ -616,6 +674,7 @@ function SlotsCard({ stats }: { stats?: SeedingStatus }) {
   const waiting = stats?.waiting_torrents ?? 0;
   const downloading = stats?.downloading_torrents ?? 0;
   const seeding = active - downloading;
+  const attention = stats?.attention_torrents ?? 0;
   const rows = [
     { label: "Seeding", count: seeding, dot: "bg-success" },
     { label: "Downloading", count: downloading, dot: "bg-signal" },
@@ -626,24 +685,45 @@ function SlotsCard({ stats }: { stats?: SeedingStatus }) {
     },
     {
       label: "Stopped",
-      count: (stats?.tracked_metainfo_torrents ?? 0) - active - waiting,
+      count: stats?.stopped_torrents ?? 0,
       dot: "bg-muted-foreground/50",
     },
   ];
   return (
-    <Card className="col-span-2 flex-row items-center gap-4 px-4 py-3 md:col-span-1">
-      <SlotsGauge
-        seeding={seeding}
-        downloading={downloading}
-        slots={slots}
-        className="w-28 shrink-0 2xl:w-36"
-      />
+    <Card className="col-span-2 flex-row items-center gap-3 px-4 py-3 max-[22rem]:gap-2 max-[22rem]:px-3 md:col-span-1">
+      <div className="flex w-28 shrink-0 flex-col items-center gap-2 2xl:w-36">
+        <SlotsGauge
+          seeding={seeding}
+          downloading={downloading}
+          slots={slots}
+          className="w-full"
+        />
+        {/* Only active torrents can fail, so the count belongs to the gauge. */}
+        {attention > 0 && (
+          <Badge
+            asChild
+            variant="destructive"
+            className="relative gap-1 px-2 tabular-nums transition-colors after:absolute after:-inset-2 hover:bg-destructive/28 dark:hover:bg-destructive/50"
+          >
+            <Link
+              to="/"
+              search={(s) => ({ ...s, status: "attention" as const })}
+              replace
+              resetScroll={false}
+              title="Show torrents that need attention"
+            >
+              <TriangleAlert aria-hidden="true" />
+              {fmtCount(attention)} failing
+            </Link>
+          </Badge>
+        )}
+      </div>
       <div className="min-w-0 flex-1">
         <h2 className="font-medium">Active slots</h2>
         <dl className="mt-1 text-xs leading-5">
           {rows.map((r) => (
-            <div key={r.label} className="flex items-center gap-2">
-              <dt className="flex items-center gap-2 text-muted-foreground">
+            <div key={r.label} className="flex items-center gap-1.5">
+              <dt className="flex items-center gap-1.5 text-muted-foreground">
                 <span
                   aria-hidden="true"
                   className={cn("size-2 rounded-full", r.dot)}
@@ -652,10 +732,10 @@ function SlotsCard({ stats }: { stats?: SeedingStatus }) {
               </dt>
               <span
                 aria-hidden="true"
-                className="min-w-2 flex-1 border-t border-dashed border-input"
+                className="flex-1 border-t border-dashed border-input"
               />
               <dd className="text-sm leading-5 font-semibold">
-                {stats ? r.count : "—"}
+                {stats ? fmtCount(r.count) : "—"}
               </dd>
             </div>
           ))}
@@ -671,7 +751,7 @@ const HostCard = memo(function HostCard() {
     if (!u?.total) return { value: null, detail: "Unavailable" };
     return {
       value: u.used / u.total,
-      detail: `${fmtBytes(u.used)} / ${fmtBytes(u.total)}`,
+      detail: fmtBytes(u.used, { of: u.total }),
     };
   };
   const cores = data ? Number(data.cpu.cores.toFixed(2)) : 0;
@@ -696,14 +776,14 @@ const HostCard = memo(function HostCard() {
       <h2 className="font-medium max-md:sr-only">
         {limited ? "Container" : "Host"}
       </h2>
-      <div className="grid flex-1 grid-cols-[1fr_1.25fr_1.2fr] content-between gap-x-3 gap-y-2 md:grid-cols-1">
+      <div className="grid flex-1 grid-cols-[1fr_1.25fr_1.2fr] content-between gap-x-3 gap-y-2 md:grid-cols-3 md:content-end">
         {rows.map((r) => (
           <div
             key={r.label}
-            className="grid grid-cols-[1fr_auto] content-start items-center gap-x-1 gap-y-1.5 md:gap-x-2 md:grid-cols-[3.5rem_2.5rem_minmax(2rem,1fr)_6.75rem]"
+            className="grid grid-cols-[1fr_auto] content-start items-center gap-x-1 gap-y-1.5 md:grid-cols-1 md:gap-y-1 xl:gap-y-1.5"
           >
             <p className="text-xs text-muted-foreground">{r.label}</p>
-            <p className="leading-none font-semibold tabular-nums">
+            <p className="leading-none font-semibold tabular-nums md:text-xl md:leading-none xl:text-2xl xl:leading-none">
               {r.value === null ? "—" : `${Math.round(r.value * 100)}%`}
             </p>
             <Progress
@@ -715,7 +795,7 @@ const HostCard = memo(function HostCard() {
               aria-label={`${r.label} in use`}
               aria-valuetext={r.detail}
             />
-            <p className="text-xs whitespace-nowrap text-muted-foreground tabular-nums max-md:col-span-2 md:text-right">
+            <p className="text-xs whitespace-nowrap text-muted-foreground tabular-nums max-md:col-span-2">
               {r.detail}
             </p>
           </div>
@@ -750,17 +830,18 @@ function SortableHead({
       aria-sort={sorted ? (sort.desc ? "descending" : "ascending") : undefined}
     >
       {before}
-      <button
+      <Button
         type="button"
+        variant="ghost"
         onClick={() => onSort(sortKey)}
         className={cn(
-          "relative inline-flex items-center gap-1 rounded-sm transition-colors after:absolute after:-inset-x-2 after:-inset-y-2 hover:text-foreground",
+          "relative h-auto gap-1 rounded-sm p-0 text-xs after:absolute after:-inset-x-2 after:-inset-y-2 hover:bg-transparent",
           sorted && "text-foreground",
         )}
       >
         {label}
         {sorted && <Arrow className="size-3.5" aria-hidden="true" />}
-      </button>
+      </Button>
     </TableHead>
   );
 }

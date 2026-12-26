@@ -1,6 +1,6 @@
 # HTTP API
 
-JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](../README.md#http-api). Most errors return `{"code": "...", "message": "..."}`.
+JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](../README.md#http-api). Most errors return `{"code": "...", "message": "..."}`. Browser apps on any origin can call it (CORS).
 
 ## Torrents
 
@@ -17,6 +17,8 @@ JSON under `/api/v1`. Every endpoint except `/health` needs the [bearer token](.
 | `POST` | `/torrents/preset` | Move to another preset: add `"preset_id"` |
 | `POST` | `/torrents/client` | Give torrents their own `client`, as `client@version`. `null` makes them follow their preset again |
 | `POST` | `/torrents/announce` | Announce now; they must be active |
+
+An active torrent has `eta_secs`: seconds, at its current speed, until its download finishes or, when seeding, it reaches its ratio target. It is left out when the torrent is stalled or has no target.
 
 ### Listing torrents
 
@@ -93,9 +95,30 @@ An active torrent that gets another client [stops and starts again](protocol.md#
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Status and version, without a token |
-| `GET` | `/stats` | Totals. Query: `preset_id`. The `*_secs` estimates are left out when nothing is pending, and `null` when stalled |
+| `GET` | `/stats` | Totals and [estimates](#estimates). Query: `preset_id` |
 | `GET` | `/system` | CPU, memory and data-disk usage, against container limits when set |
 | `GET` | `/config` | Current [engine settings](configuration.md#engine) |
 | `PATCH` | `/config` | Change them. For `default_client`, see [`keep_clients`](#changing-clients) |
 | `GET` | `/config/defaults` | Default engine settings |
 | `POST` | `/diagnostics/connectivity` | Check that the peer port is reachable, through `ifconfig.co`. Optional `port` |
+
+### Estimates
+
+`/stats` has one estimate for reaching the ratio target and one for finishing the download. Each covers active and queued torrents; stopped ones are left out:
+
+```json
+{
+  "estimates": {
+    "target": { "pending": 14, "stalled": 0, "first_secs": 23249, "all_secs": 1240000 },
+    "download": { "pending": 6, "stalled": 6, "first_secs": null, "all_secs": null }
+  }
+}
+```
+
+| Field | Value |
+| --- | --- |
+| `pending` | Torrents still on their way there |
+| `stalled` | How many of them would never get there, because they or the torrents ahead of them make no progress |
+| `first_secs`, `all_secs` | Seconds until the first and the last get there, without the stalled ones. `null` when that leaves none |
+
+Active torrents count at their current speed. Queued ones start when a slot of their preset frees up, at the middle of its speed range. More estimates and fields may be added, so ignore the ones you don't know.

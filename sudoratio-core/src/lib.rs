@@ -12,6 +12,7 @@ mod announce;
 mod bandwidth;
 mod config;
 mod engine;
+mod estimate;
 mod metainfo;
 mod persistence;
 mod profile_store;
@@ -40,7 +41,7 @@ pub use state::Engine;
 pub use torrent::{
     AnnounceEvent, AnnounceHttpHeader, AnnounceQueryOverrides, AnnounceRequestParams,
     AnnounceRequestTrace, AnnounceResponseTrace, AnnounceTrace, ClientProfileId,
-    ClientProfileSummary, HealthStatus, MetainfoTorrent, SeedingStatus, StopReason, StoredAnnounce,
-    Torrent, TorrentId, TorrentQuery, TorrentRuntime, TorrentSort, TorrentState,
-    TorrentStatusFilter, TrackersHttp, TransferPhase, TransferStats,
+    ClientProfileSummary, Estimate, Estimates, HealthStatus, MetainfoTorrent, SeedingStatus,
+    StopReason, StoredAnnounce, Torrent, TorrentId, TorrentQuery, TorrentRuntime, TorrentSort,
+    TorrentState, TorrentStatusFilter, TrackersHttp, TransferPhase, TransferStats,
 };

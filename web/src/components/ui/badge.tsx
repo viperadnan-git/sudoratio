@@ -1,35 +1,45 @@
 import { cva, type VariantProps } from "class-variance-authority";
+import { Slot } from "radix-ui";
 import type * as React from "react";
 
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex h-6 w-fit shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground [&>svg]:size-3.5 [&>svg]:shrink-0",
+  "group/badge inline-flex h-6 w-fit shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs whitespace-nowrap text-foreground [&>svg]:pointer-events-none [&>svg]:size-3.5 [&>svg]:shrink-0",
   {
     variants: {
       variant: {
-        secondary: "bg-foreground/8 [&>svg]:text-muted-foreground",
-        success: "bg-success/18 dark:bg-success/28 [&>svg]:text-success",
-        warn: "bg-warn/18 dark:bg-warn/28 [&>svg]:text-warn",
+        default: "font-semibold bg-primary text-primary-foreground",
+        secondary:
+          "font-semibold bg-foreground/8 [&>svg]:text-muted-foreground",
+        success:
+          "font-semibold bg-success/18 dark:bg-success/28 [&>svg]:text-success",
+        warn: "font-semibold bg-warn/18 dark:bg-warn/28 [&>svg]:text-warn",
         destructive:
-          "bg-destructive/18 dark:bg-destructive/36 [&>svg]:text-destructive",
-        outline: "raised",
+          "font-semibold bg-destructive/18 dark:bg-destructive/36 [&>svg]:text-destructive",
+        outline: "font-semibold raised",
+        // Looks like the text around it.
+        ghost: "h-auto px-0 text-inherit",
       },
     },
     defaultVariants: {
-      variant: "secondary",
+      variant: "default",
     },
   },
 );
 
 function Badge({
   className,
-  variant,
+  variant = "default",
+  asChild = false,
   ...props
-}: React.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
+}: React.ComponentProps<"span"> &
+  VariantProps<typeof badgeVariants> & { asChild?: boolean }) {
+  const Comp = asChild ? Slot.Root : "span";
   return (
-    <span
+    <Comp
       data-slot="badge"
+      data-variant={variant}
       className={cn(badgeVariants({ variant }), className)}
       {...props}
     />

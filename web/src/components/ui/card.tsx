@@ -2,12 +2,21 @@ import type * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-function Card({ className, ...props }: React.ComponentProps<"section">) {
+function Card({
+  className,
+  variant = "default",
+  ...props
+}: React.ComponentProps<"section"> & {
+  /** `tinted` has no surface of its own: give it a `bg-*`. */
+  variant?: "default" | "tinted";
+}) {
   return (
     <section
       data-slot="card"
+      data-variant={variant}
       className={cn(
-        "flex min-w-0 flex-col gap-4 overflow-hidden panel rounded-3xl py-5 text-sm text-card-foreground",
+        "flex min-w-0 flex-col gap-4 overflow-hidden rounded-3xl py-5 text-sm text-card-foreground",
+        variant === "default" && "panel",
         className,
       )}
       {...props}

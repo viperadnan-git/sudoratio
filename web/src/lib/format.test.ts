@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 
-import { fmtEta, secondsLeft } from "@/lib/eta";
 import {
   downloadProgress,
   fmtBytes,
@@ -22,6 +21,14 @@ test("sizes step by 1024, speeds by 1000", () => {
   expect(fmtSpeed(1500)).toBe("1.5 KB/s");
 });
 
+test("sizes of a total share its unit", () => {
+  expect(fmtBytes(6.24 * 1024 ** 3, { of: 8 * 1024 ** 3 })).toBe("6.2 / 8 GB");
+  expect(fmtBytes(900 * 1024 ** 2, { of: 64 * 1024 ** 3 })).toBe("0.9 / 64 GB");
+  expect(fmtBytes(183.4 * 1024 ** 3, { of: 228 * 1024 ** 3 })).toBe(
+    "183 / 228 GB",
+  );
+});
+
 test("counts go compact from 10,000", () => {
   expect(fmtCount(null)).toBe("—");
   expect(fmtCount(9999)).toBe("9999");
@@ -33,12 +40,23 @@ test("durations keep the two largest units", () => {
   expect(fmtDuration(59.2)).toBe("1m");
   expect(fmtDuration(3900)).toBe("1h5m");
   expect(fmtDuration(3 * 86_400 + 59)).toBe("3d");
+  expect(fmtDuration(405 * 86_400)).toBe("1y40d");
   expect(fmtDuration(-1)).toBe("—");
+});
+
+test("rounded durations keep one unit", () => {
+  expect(fmtDuration(0, { rounded: true })).toBe("0s");
+  expect(fmtDuration(5400, { rounded: true })).toBe("90m");
+  expect(fmtDuration(33_950, { rounded: true })).toBe("9h");
+  expect(fmtDuration(47 * 3600, { rounded: true })).toBe("47h");
+  expect(fmtDuration(542_607, { rounded: true })).toBe("6d");
+  expect(fmtDuration(28.9 * 365 * 86_400, { rounded: true })).toBe("29y");
 });
 
 test("ratios drop their decimals from 100", () => {
   expect(fmtRatio(1300, 1000)).toBe("1.30");
   expect(fmtRatio(888_800, 1000)).toBe("889");
+  expect(fmtRatio(101_376_000, 1000)).toBe("101K");
   expect(fmtRatio(5, 0)).toBe("–");
 });
 
@@ -60,25 +78,5 @@ describe("ratio standing", () => {
     expect(standing("seeding", 99)).toBe("early");
     expect(standing("downloading", 500)).toBe("early");
     expect(standing("stopped", 500)).toBe("stopped");
-  });
-});
-
-describe("eta", () => {
-  test("of a download", () => {
-    const t = torrent({ state: "downloading", left: 500, download_speed: 5 });
-    expect(secondsLeft(t, -1)).toBe(100);
-    expect(secondsLeft({ ...t, download_speed: 0 }, -1)).toBe(Infinity);
-  });
-  test("of a ratio target", () => {
-    const t = torrent({ state: "seeding", uploaded: 1000, upload_speed: 10 });
-    expect(secondsLeft(t, 2)).toBe(100);
-    expect(secondsLeft(t, 1)).toBe(0);
-    expect(secondsLeft(t, -1)).toBeNull();
-    expect(secondsLeft({ ...t, state: "queued" }, 2)).toBeNull();
-  });
-  test("as text", () => {
-    expect(fmtEta(null)).toBe("—");
-    expect(fmtEta(Infinity)).toBe("∞");
-    expect(fmtEta(90)).toBe("1m30s");
   });
 });

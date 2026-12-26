@@ -357,6 +357,7 @@ pub(crate) mod tests {
         );
         let stats = engine.stats().await;
         assert_eq!((stats.active_torrents, stats.waiting_torrents), (1, 0));
+        assert_eq!(stats.stopped_torrents, 3);
         engine.shutdown().await;
     }
 

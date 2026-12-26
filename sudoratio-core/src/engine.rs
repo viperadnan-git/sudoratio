@@ -1,5 +1,6 @@
 //! Public-API impl block for [`Engine`]. The struct itself lives in [`crate::state`].
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
@@ -1237,7 +1238,7 @@ impl Engine {
                 .sum(),
             ..Default::default()
         };
-        let sooner = |a: Option<f64>, b: f64| Some(a.map_or(b, |a| a.min(b)));
+        let mut work: HashMap<String, (Vec<_>, Vec<_>)> = HashMap::new();
         for r in self.torrents.iter() {
             let e = r.value();
             if preset_id.is_some_and(|id| *e.preset_id.read() != id) {
@@ -1246,37 +1247,41 @@ impl Engine {
             st.tracked_metainfo_torrents += 1;
             st.attention_torrents += usize::from(e.tracker_failing());
             st.uploaded += e.uploaded();
+            st.downloaded += e.downloaded();
             st.size += e.size;
             let up = self.bandwidth.upload_speed_for(*r.key());
             let down = self.bandwidth.download_speed_for(*r.key());
-            match e.lifecycle() {
+            let state = e.lifecycle();
+            if !state.is_stopped() {
+                let (active, queued) = work.entry(e.preset_id()).or_default();
+                let left = self.work_left(*r.key(), e);
+                if state.is_active() {
+                    active.push(left);
+                } else {
+                    queued.push(((e.queue_position(), r.key().0), left));
+                }
+            }
+            match state {
                 TorrentState::Downloading => {
                     st.active_torrents += 1;
                     st.downloading_torrents += 1;
                     st.left += e.left();
-                    let eta = e.left() as f64 / down as f64;
-                    if eta > 0.0 {
-                        st.first_done_secs = sooner(st.first_done_secs, eta);
-                        st.all_done_secs = match st.all_done_secs {
-                            Some(last) if eta.is_infinite() => Some(last),
-                            Some(last) if last.is_finite() => Some(last.max(eta)),
-                            _ => Some(eta),
-                        };
-                    }
                 }
-                TorrentState::Seeding => {
-                    st.active_torrents += 1;
-                    let goal = e.policy_snapshot().upload_ratio_target as f64 * e.size as f64;
-                    let eta = (goal - e.uploaded() as f64) / up as f64;
-                    if eta > 0.0 {
-                        st.next_target_secs = sooner(st.next_target_secs, eta);
-                    }
-                }
+                TorrentState::Seeding => st.active_torrents += 1,
                 TorrentState::Queued => st.waiting_torrents += 1,
-                TorrentState::Stopped(_) => {}
+                TorrentState::Stopped(_) => st.stopped_torrents += 1,
             }
             st.upload_speed += up;
             st.download_speed += down;
+        }
+        for (id, (active, mut queued)) in work {
+            let slots = self
+                .presets
+                .get(&id)
+                .map_or(1, |p| p.policy.load().max_active_torrents);
+            queued.sort_unstable_by_key(|&(place, _)| place);
+            let queued: Vec<_> = queued.into_iter().map(|(_, w)| w).collect();
+            st.estimates.add_preset(slots, &active, &queued);
         }
         st
     }
@@ -2911,7 +2916,12 @@ peer_id.prefix = "-qB5990-"
         let stats = engine.stats().await;
         assert_eq!((stats.uploaded, stats.size), (60, 3 << 40));
         assert_eq!((stats.attention_torrents, stats.left), (1, 0));
-        assert_eq!(stats.first_done_secs, None);
+        let target = stats.estimates.target;
+        assert_eq!((target.pending, target.stalled), (1, 1));
+        assert_eq!((target.first_secs, target.all_secs), (None, None));
+        assert_eq!(stats.estimates.download.pending, 0);
+        let downloaded = |id| engine.torrents.get(id).unwrap().downloaded();
+        assert_eq!(stats.downloaded, ids.iter().map(downloaded).sum::<u64>());
 
         let names = |q: TorrentQuery| {
             let (items, total) = engine.list_torrents_paginated(&q);

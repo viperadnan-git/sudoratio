@@ -359,6 +359,7 @@ impl Persistence {
                 min_announce_interval: min_iv.map(|v| v as u32),
                 last_announced_at: None,
                 next_announce_at: None,
+                eta_secs: None,
                 tracker_failing: false,
                 queue_position: row.get::<_, i64>(18)? as u32,
                 runtime: TorrentRuntime {

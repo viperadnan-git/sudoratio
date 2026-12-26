@@ -19,6 +19,7 @@ web (React)  ──HTTP──▶  sudoratio-server (axum)  ──▶  sudoratio-
 | `scheduler` | Active slots, the announce queue and automatic stops |
 | `announce` | Builds requests, parses responses and records both |
 | `bandwidth` | Simulated speeds and totals |
+| `estimate` | When downloads finish and ratio targets are reached |
 | `wire` | Peer listener, dialer and handshake |
 | `profile` | Client profile format and bundled profiles |
 | `preset` | Per-group policy |
