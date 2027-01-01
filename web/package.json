@@ -17,16 +17,16 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-devtools": "^0.10.17",
     "@tanstack/react-form": "^1.33.6",
-    "@tanstack/react-query": "^5.108.9",
-    "@tanstack/react-query-devtools": "^5.108.9",
-    "@tanstack/react-router": "^1.171.0",
-    "@tanstack/react-router-devtools": "^1.167.5",
-    "@tanstack/router-plugin": "^1.170.1",
+    "@tanstack/react-query": "^5.109.0",
+    "@tanstack/react-query-devtools": "^5.109.0",
+    "@tanstack/react-router": "^1.172.1",
+    "@tanstack/react-router-devtools": "^1.167.7",
+    "@tanstack/router-plugin": "^1.170.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.94.0",
+    "lucide-react": "^1.96.0",
     "prism-code-editor": "^5.4.1",
-    "radix-ui": "^1.9.1",
+    "radix-ui": "^1.10.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "shadcn": "^4.24.1",
@@ -38,13 +38,13 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.6"
   }
 }
